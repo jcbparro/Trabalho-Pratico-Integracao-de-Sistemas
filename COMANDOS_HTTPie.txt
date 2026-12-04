@@ -1,0 +1,139 @@
+TESTES HTTPie
+
+Execute "python main.py" em outro terminal e instale o cliente HTTPie:
+python -m pip install httpie
+
+Substitua <SUA_API_KEY> pelo valor definido em API_KEY no seu arquivo .env.
+
+Envie um comando por vez:
+
+# Raiz da API (exige apenas API Key)
+http GET http://127.0.0.1:5000/ X-API-Key:<SUA_API_KEY>
+
+# --- CRUD de Cruzamentos (inclui Exemplo 13) ---
+http -a admin:1234 GET http://127.0.0.1:5000/cruzamentos X-API-Key:<SUA_API_KEY>
+http -a admin:1234 GET http://127.0.0.1:5000/cruzamentos/1 X-API-Key:<SUA_API_KEY>
+http -a admin:1234 GET "http://127.0.0.1:5000/cruzamentos?localizacao=Avenida" X-API-Key:<SUA_API_KEY>
+http -a admin:1234 POST http://127.0.0.1:5000/cruzamentos id_cruzamento:=99 via_principal="Av. Teste" via_transversal="Rua Exemplo" tempo_ciclo:=90 X-API-Key:<SUA_API_KEY>
+# Exemplo 13: Atualizar tempo de ciclo de um cruzamento
+http -a admin:1234 PUT http://127.0.0.1:5000/cruzamentos/99 via_principal="Av. Teste" via_transversal="Rua Exemplo" tempo_ciclo:=120 X-API-Key:<SUA_API_KEY>
+
+# --- CRUD de Sensores e Consultas JOIN (Exemplos 1, 4 e 12) ---
+http -a admin:1234 GET http://127.0.0.1:5000/sensores X-API-Key:<SUA_API_KEY>
+http -a admin:1234 GET http://127.0.0.1:5000/sensores/101 X-API-Key:<SUA_API_KEY>
+# Exemplo 1: Sensores no cruzamento #1
+http -a admin:1234 GET "http://127.0.0.1:5000/sensores?id_cruzamento=1" X-API-Key:<SUA_API_KEY>
+# Exemplo 4: Sensores com falha de operacao
+http -a admin:1234 GET "http://127.0.0.1:5000/sensores?estado_operacao=Falha" X-API-Key:<SUA_API_KEY>
+http -a admin:1234 POST http://127.0.0.1:5000/sensores id_sensor:=999 id_cruzamento:=99 tipo_sensor=Sensor_Temperatura estado_operacao=Ativo X-API-Key:<SUA_API_KEY>
+http -a admin:1234 PUT http://127.0.0.1:5000/sensores/999 id_cruzamento:=99 tipo_sensor=Sensor_Temperatura estado_operacao=Manutencao X-API-Key:<SUA_API_KEY>
+
+# --- CRUD de Leituras (inclui Exemplo 11) ---
+http -a admin:1234 GET http://127.0.0.1:5000/leituras X-API-Key:<SUA_API_KEY>
+http -a admin:1234 GET "http://127.0.0.1:5000/leituras?tipo_medicao=Temperatura" X-API-Key:<SUA_API_KEY>
+http -a admin:1234 GET http://127.0.0.1:5000/leituras/1 X-API-Key:<SUA_API_KEY>
+# Exemplo 11: Inserir uma nova leitura no BD
+http -a admin:1234 POST http://127.0.0.1:5000/leituras id_leitura:=9999 id_sensor:=999 tipo_medicao=Temperatura valor:=78.5 timestamp="2026-11-18 19:00:00" X-API-Key:<SUA_API_KEY>
+http -a admin:1234 PUT http://127.0.0.1:5000/leituras/9999 id_sensor:=999 tipo_medicao=Temperatura valor:=43.0 timestamp="2026-11-18 19:05:00" X-API-Key:<SUA_API_KEY>
+
+# --- Limpeza dos registros de teste (inclui Exemplo 12) ---
+http -a admin:1234 DELETE http://127.0.0.1:5000/leituras/9999 X-API-Key:<SUA_API_KEY>
+# Exemplo 12: Remover um sensor do BD
+http -a admin:1234 DELETE http://127.0.0.1:5000/sensores/999 X-API-Key:<SUA_API_KEY>
+http -a admin:1234 DELETE http://127.0.0.1:5000/cruzamentos/99 X-API-Key:<SUA_API_KEY>
+
+# --- Consultas JOIN de Leituras (Exemplos 2, 5, 6 e 10) ---
+# Exemplo 2: 5 maiores temperaturas registradas
+http -a admin:1234 GET "http://127.0.0.1:5000/leituras/top-temperaturas?tipo_medicao=Temperatura" X-API-Key:<SUA_API_KEY>
+# Exemplo 5: Alertas criticos de temperatura no hardware
+http -a admin:1234 GET "http://127.0.0.1:5000/leituras/alertas?tipo_medicao=Temperatura&valor_minimo=75" X-API-Key:<SUA_API_KEY>
+# Exemplo 6: Registros de alto fluxo de pedestres
+http -a admin:1234 GET "http://127.0.0.1:5000/leituras/alto-fluxo?tipo_medicao=Fluxo_Pedestres&valor_minimo=30" X-API-Key:<SUA_API_KEY>
+# Exemplo 10: Ultimas 5 leituras registradas no cruzamento #1
+http -a admin:1234 GET "http://127.0.0.1:5000/leituras/recentes?id_cruzamento=1" X-API-Key:<SUA_API_KEY>
+
+# --- Relatorios (Exemplos 3, 7, 8 e 9) ---
+# Exemplo 3: Media do fluxo de veiculos por cruzamento
+http -a admin:1234 GET "http://127.0.0.1:5000/relatorios/media-veiculos?tipo_medicao=Fluxo_Veiculos" X-API-Key:<SUA_API_KEY>
+# Exemplo 7: Media e total de leituras por tipo de medicao
+http -a admin:1234 GET http://127.0.0.1:5000/relatorios/resumo-medicoes X-API-Key:<SUA_API_KEY>
+# Exemplo 8: Media de pedestres em cruzamentos de ciclo longo
+http -a admin:1234 GET "http://127.0.0.1:5000/relatorios/pedestres-ciclo-longo?tipo_medicao=Fluxo_Pedestres&tempo_ciclo=90" X-API-Key:<SUA_API_KEY>
+# Exemplo 9: Sensores ativos por cruzamento
+http -a admin:1234 GET "http://127.0.0.1:5000/relatorios/sensores-ativos?estado_operacao=Ativo" X-API-Key:<SUA_API_KEY>
+
+Respostas de erro para experimentar:
+# 404 Not Found - registro inexistente
+http -a admin:1234 GET http://127.0.0.1:5000/cruzamentos/999999 X-API-Key:<SUA_API_KEY>
+# 409 Conflict - chave primaria duplicada
+http -a admin:1234 POST http://127.0.0.1:5000/cruzamentos id_cruzamento:=1 via_principal="Av. Duplicada" via_transversal="Rua Teste" tempo_ciclo:=60 X-API-Key:<SUA_API_KEY>
+# 409 Conflict - violacao de chave estrangeira (possui registros vinculados)
+http -a admin:1234 DELETE http://127.0.0.1:5000/cruzamentos/1 X-API-Key:<SUA_API_KEY>
+http -a admin:1234 DELETE http://127.0.0.1:5000/sensores/101 X-API-Key:<SUA_API_KEY>
+# 409 Conflict - alteracao de tipo_sensor com leituras vinculadas
+http -a admin:1234 PUT http://127.0.0.1:5000/sensores/101 id_cruzamento:=1 tipo_sensor=Camera_Veiculos estado_operacao=Ativo X-API-Key:<SUA_API_KEY>
+# 400 Bad Request - tempo de ciclo fora do intervalo (15 a 180)
+http -a admin:1234 POST http://127.0.0.1:5000/cruzamentos id_cruzamento:=100 via_principal="Av. Ciclo" via_transversal="Rua Invalida" tempo_ciclo:=300 X-API-Key:<SUA_API_KEY>
+# 400 Bad Request - via_principal e via_transversal iguais
+http -a admin:1234 POST http://127.0.0.1:5000/cruzamentos id_cruzamento:=101 via_principal="Av. Paulista" via_transversal="Av. Paulista" tempo_ciclo:=60 X-API-Key:<SUA_API_KEY>
+# 400 Bad Request - timestamp fora do padrao ISO estrito
+http -a admin:1234 POST http://127.0.0.1:5000/leituras id_sensor:=101 tipo_medicao=Temperatura valor:=35.0 timestamp="2026-11-5 9:0:5" X-API-Key:<SUA_API_KEY>
+# 400 Bad Request - estado_operacao invalido
+http -a admin:1234 POST http://127.0.0.1:5000/sensores id_sensor:=998 id_cruzamento:=1 tipo_sensor=Sensor_Temperatura estado_operacao=Desligado X-API-Key:<SUA_API_KEY>
+# 400 Bad Request - parametro incoerente com a rota
+http -a admin:1234 GET "http://127.0.0.1:5000/relatorios/pedestres-ciclo-longo?tipo_medicao=Fluxo_Veiculos&tempo_ciclo=90" X-API-Key:<SUA_API_KEY>
+
+AUTENTICACAO E AUTORIZACAO
+
+Os usuarios sao criados pelo data/popular_banco.py.
+
+Credenciais de demonstracao:
+- API Key: valor configurado em API_KEY no .env
+- Administrador: login admin, senha 1234
+- Operador (somente leitura): login operador, senha 1234
+- Controladores: login e senha iguais a controlador_<id_cruzamento> (ex.: controlador_1)
+
+As credenciais sao exclusivamente para fins didaticos.
+
+# 401 Unauthorized - sem API Key
+http -a admin:1234 GET http://127.0.0.1:5000/cruzamentos
+# 401 Unauthorized - API Key incorreta
+http -a admin:1234 GET http://127.0.0.1:5000/cruzamentos X-API-Key:chave-incorreta
+# 401 Unauthorized - API Key valida, sem credenciais do usuario
+http GET http://127.0.0.1:5000/cruzamentos X-API-Key:<SUA_API_KEY>
+# 401 Unauthorized - API Key valida, senha incorreta
+http -a admin:senha-incorreta GET http://127.0.0.1:5000/cruzamentos X-API-Key:<SUA_API_KEY>
+
+# Operador: 200 (leitura e relatorios)
+http -a operador:1234 GET http://127.0.0.1:5000/cruzamentos X-API-Key:<SUA_API_KEY>
+http -a operador:1234 GET http://127.0.0.1:5000/relatorios/resumo-medicoes X-API-Key:<SUA_API_KEY>
+# Operador: 403 (escrita proibida)
+http -a operador:1234 POST http://127.0.0.1:5000/leituras id_sensor:=101 tipo_medicao=Temperatura valor:=40.0 timestamp="2026-11-18 19:00:00" X-API-Key:<SUA_API_KEY>
+http -a operador:1234 PUT http://127.0.0.1:5000/cruzamentos/1 via_principal="Av. Teste" via_transversal="Rua Teste" tempo_ciclo:=60 X-API-Key:<SUA_API_KEY>
+
+# Controlador #1: 200 e 201 (apenas recursos do proprio cruzamento #1)
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/cruzamentos/1 X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/sensores X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET "http://127.0.0.1:5000/sensores?id_cruzamento=1" X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/sensores/101 X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/leituras/1 X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET "http://127.0.0.1:5000/leituras/recentes?id_cruzamento=1" X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 POST http://127.0.0.1:5000/leituras id_leitura:=9998 id_sensor:=101 tipo_medicao=Temperatura valor:=42.0 timestamp="2026-11-18 19:00:00" X-API-Key:<SUA_API_KEY>
+
+# Controlador #1: 403 (outro cruzamento ou rotas administrativas/globais)
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/cruzamentos/2 X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET "http://127.0.0.1:5000/sensores?id_cruzamento=2" X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/sensores/103 X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/leituras/13 X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET "http://127.0.0.1:5000/leituras/recentes?id_cruzamento=2" X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 POST http://127.0.0.1:5000/leituras id_sensor:=103 tipo_medicao=Temperatura valor:=42.0 timestamp="2026-11-18 19:00:00" X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/cruzamentos X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET "http://127.0.0.1:5000/sensores?estado_operacao=Falha" X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 GET http://127.0.0.1:5000/relatorios/resumo-medicoes X-API-Key:<SUA_API_KEY>
+http -a controlador_1:controlador_1 DELETE http://127.0.0.1:5000/leituras/9998 X-API-Key:<SUA_API_KEY>
+
+# Limpeza da leitura criada pelo controlador_1 (como admin: 204)
+http -a admin:1234 DELETE http://127.0.0.1:5000/leituras/9998 X-API-Key:<SUA_API_KEY>
+
+Em HTTPie, campo=valor envia texto; campo:=90 envia numero JSON.
+O HTTPie e um cliente opcional; nao e dependencia do servidor.

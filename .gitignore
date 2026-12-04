@@ -1,0 +1,23 @@
+# Variáveis de ambiente e credenciais
+.env
+
+# Banco de dados local
+*.db
+*.sqlite
+*.sqlite3
+
+# Ambientes virtuais Python
+.venv/
+venv/
+
+# Cache e artefatos Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Editores / SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
