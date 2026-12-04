@@ -1,10 +1,26 @@
 # Variáveis de ambiente e credenciais
 .env
+.env.*
+!.env-example
 
-# Banco de dados local
+# Bancos de dados locais e arquivos temporários SQLite
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
+controlador/dados/
+
+# Volumes locais ou overrides do Docker
+docker-compose.override.yml
+pgdata/
+
+# Pacotes de entrega (evita versionar ZIP contendo .env real)
+*.zip
 
 # Ambientes virtuais Python
 .venv/
