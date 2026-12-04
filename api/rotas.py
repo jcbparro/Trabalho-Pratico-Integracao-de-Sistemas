@@ -1,15 +1,16 @@
 import math
-import sqlite3
 
 from flask import Blueprint, request, url_for
+from werkzeug.security import generate_password_hash
 
 from autenticacao import auth, pode_acessar
-from core.banco import BancoSQLite
-from core.definitions import ESTADOS_VALIDOS, TIPOS_MEDICAO_VALIDOS
-from model.dao import CruzamentoDAO, LeituraDAO, SensorDAO
-from model.modelos import Cruzamento, Leitura, Sensor
+from core.banco import IntegrityError, rollback_conexao
+from core.definitions import ESTADOS_VALIDOS, TIPOS_MEDICAO_VALIDOS, eh_id_valido
+from model.dao import CruzamentoDAO, LeituraDAO, SensorDAO, UsuarioDAO
+from model.modelos import Cruzamento, Leitura, Sensor, Usuario
 
 api = Blueprint("api", __name__)
+_NAO_BUSCADO = object()
 
 
 def _validar_cruzamento(dados, id_url=None):
@@ -19,10 +20,12 @@ def _validar_cruzamento(dados, id_url=None):
     if any(c not in dados for c in campos):
         return None, "Faltam via_principal, via_transversal ou tempo_ciclo"
     if id_url is None:
-        if type(dados.get("id_cruzamento")) is not int or dados["id_cruzamento"] <= 0:
+        if not eh_id_valido(dados.get("id_cruzamento")):
             return None, "id_cruzamento deve ser inteiro positivo"
         id_cruzamento = dados["id_cruzamento"]
     else:
+        if not eh_id_valido(id_url):
+            return None, "id_cruzamento deve ser inteiro positivo"
         if "id_cruzamento" in dados and (
             type(dados["id_cruzamento"]) is not int
             or dados["id_cruzamento"] != id_url
@@ -48,17 +51,19 @@ def _validar_sensor(dados, id_url=None):
     if any(c not in dados for c in campos):
         return None, "Faltam id_cruzamento, tipo_sensor ou estado_operacao"
     if id_url is None:
-        if type(dados.get("id_sensor")) is not int or dados["id_sensor"] <= 0:
+        if not eh_id_valido(dados.get("id_sensor")):
             return None, "id_sensor deve ser inteiro positivo"
         id_sensor = dados["id_sensor"]
     else:
+        if not eh_id_valido(id_url):
+            return None, "id_sensor deve ser inteiro positivo"
         if "id_sensor" in dados and (
             type(dados["id_sensor"]) is not int
             or dados["id_sensor"] != id_url
         ):
             return None, "id_sensor no JSON difere da URL"
         id_sensor = id_url
-    if type(dados["id_cruzamento"]) is not int or dados["id_cruzamento"] <= 0:
+    if not eh_id_valido(dados["id_cruzamento"]):
         return None, "id_cruzamento deve ser inteiro positivo"
     cruzamento = CruzamentoDAO().buscar(dados["id_cruzamento"])
     if cruzamento is None:
@@ -75,7 +80,7 @@ def _validar_sensor(dados, id_url=None):
     return (sensor, None)
 
 
-def _validar_leitura(dados, id_url=None, sensor=None):
+def _validar_leitura(dados, id_url=None, sensor=_NAO_BUSCADO):
     if not isinstance(dados, dict):
         return None, "Corpo deve ser um objeto JSON"
     campos = ("id_sensor", "tipo_medicao", "valor", "timestamp")
@@ -83,20 +88,20 @@ def _validar_leitura(dados, id_url=None, sensor=None):
         return None, "Faltam id_sensor, tipo_medicao, valor ou timestamp"
     if id_url is None:
         id_leitura = dados.get("id_leitura")
-        if id_leitura is not None and (
-            type(id_leitura) is not int or id_leitura <= 0
-        ):
+        if id_leitura is not None and not eh_id_valido(id_leitura):
             return None, "id_leitura deve ser inteiro positivo"
     else:
+        if not eh_id_valido(id_url):
+            return None, "id_leitura deve ser inteiro positivo"
         if "id_leitura" in dados and (
             type(dados["id_leitura"]) is not int
             or dados["id_leitura"] != id_url
         ):
             return None, "id_leitura no JSON difere da URL"
         id_leitura = id_url
-    if type(dados["id_sensor"]) is not int or dados["id_sensor"] <= 0:
+    if not eh_id_valido(dados["id_sensor"]):
         return None, "id_sensor deve ser inteiro positivo"
-    if sensor is None:
+    if sensor is _NAO_BUSCADO:
         sensor = SensorDAO().buscar(dados["id_sensor"])
     if sensor is None:
         return None, "Sensor informado não encontrado"
@@ -113,28 +118,58 @@ def _validar_leitura(dados, id_url=None, sensor=None):
     return (leitura, None)
 
 
+def _validar_usuario(dados, somente_controlador=False):
+    if not isinstance(dados, dict):
+        return None, "Corpo deve ser um objeto JSON", 400
+    campos = ("login", "senha", "perfil")
+    if any(c not in dados for c in campos):
+        return None, "Faltam login, senha ou perfil", 400
+    if somente_controlador and dados["perfil"] != "controlador":
+        return None, "Acesso proibido", 403
+    if not isinstance(dados["senha"], str) or not dados["senha"].strip():
+        return None, "senha deve ser texto não vazio", 400
+    id_cruzamento = dados.get("id_cruzamento")
+    try:
+        Usuario(dados["login"], "validacao", dados["perfil"], id_cruzamento)
+    except ValueError as erro:
+        return None, str(erro), 400
+    if dados["perfil"] == "controlador" and CruzamentoDAO().buscar(id_cruzamento) is None:
+        return None, "Cruzamento informado não encontrado", 400
+    usuario = Usuario(
+        dados["login"],
+        generate_password_hash(dados["senha"]),
+        dados["perfil"],
+        id_cruzamento,
+    )
+    return usuario, None, None
+
+
 @api.get("/")
 def inicio():
     return {
         "mensagem": "API de Controle Semafórico Adaptativo",
-        "recursos": ["/cruzamentos", "/sensores", "/leituras", "/relatorios"],
+        "recursos": ["/cruzamentos", "/sensores", "/leituras", "/relatorios", "/usuarios"],
     }, 200
 
 
-# --- Rotas de CRUZAMENTOS ---
+# Rotas de cruzamentos
 @api.get("/cruzamentos")
 @auth.login_required(role=["admin", "operador"])
 def listar_cruzamentos():
     dao = CruzamentoDAO()
     localizacao = request.args.get("localizacao")
+    if localizacao is not None and "\x00" in localizacao:
+        return {"erro": "localizacao contém caractere inválido"}, 400
     return [cruzamento.to_dict() for cruzamento in dao.listar(localizacao)], 200
 
 
 @api.get("/cruzamentos/<int:id_cruzamento>")
-@auth.login_required
+@auth.login_required(role=["admin", "operador", "controlador"])
 def buscar_cruzamento(id_cruzamento):
     if not pode_acessar(id_cruzamento):
         return {"erro": "Acesso proibido"}, 403
+    if not eh_id_valido(id_cruzamento):
+        return {"erro": "Cruzamento não encontrado"}, 404
     cruzamento = CruzamentoDAO().buscar(id_cruzamento)
     if cruzamento is None:
         return {"erro": "Cruzamento não encontrado"}, 404
@@ -142,15 +177,15 @@ def buscar_cruzamento(id_cruzamento):
 
 
 @api.post("/cruzamentos")
-@auth.login_required(role="admin")
+@auth.login_required(role=["admin", "provisionador"])
 def criar_cruzamento():
     cruzamento, erro = _validar_cruzamento(request.get_json(silent=True))
     if erro:
         return {"erro": erro}, 400
     try:
         CruzamentoDAO().inserir(cruzamento)
-    except sqlite3.IntegrityError:
-        BancoSQLite().conexao.rollback()
+    except IntegrityError:
+        rollback_conexao()
         return {"erro": "id_cruzamento já cadastrado"}, 409
     return (
         cruzamento.to_dict(),
@@ -182,19 +217,21 @@ def atualizar_cruzamento(id_cruzamento):
 @api.delete("/cruzamentos/<int:id_cruzamento>")
 @auth.login_required(role="admin")
 def excluir_cruzamento(id_cruzamento):
+    if not eh_id_valido(id_cruzamento):
+        return {"erro": "Cruzamento não encontrado"}, 404
     try:
         removidos = CruzamentoDAO().excluir(id_cruzamento)
-    except sqlite3.IntegrityError:
-        BancoSQLite().conexao.rollback()
+    except IntegrityError:
+        rollback_conexao()
         return {"erro": "Cruzamento possui sensores vinculados"}, 409
     if removidos == 0:
         return {"erro": "Cruzamento não encontrado"}, 404
     return "", 204
 
 
-# --- Rotas de SENSORES ---
+# Rotas de sensores
 @api.get("/sensores")
-@auth.login_required
+@auth.login_required(role=["admin", "operador", "controlador"])
 def listar_sensores():
     dao = SensorDAO()
     usuario = auth.current_user()
@@ -207,7 +244,7 @@ def listar_sensores():
     # Exemplo 1: Consulta JOIN 1 - Sensores no cruzamento #1 (GET /sensores?id_cruzamento=1)
     if "id_cruzamento" in request.args:
         id_cruzamento = request.args.get("id_cruzamento", type=int)
-        if id_cruzamento is None or id_cruzamento <= 0:
+        if not eh_id_valido(id_cruzamento):
             return {"erro": "id_cruzamento deve ser inteiro positivo"}, 400
         if not pode_acessar(id_cruzamento):
             return {"erro": "Acesso proibido"}, 403
@@ -236,8 +273,10 @@ def listar_sensores():
 
 
 @api.get("/sensores/<int:id_sensor>")
-@auth.login_required
+@auth.login_required(role=["admin", "operador", "controlador"])
 def buscar_sensor(id_sensor):
+    if not eh_id_valido(id_sensor):
+        return {"erro": "Sensor não encontrado"}, 404
     sensor = SensorDAO().buscar(id_sensor)
     if sensor is None:
         return {"erro": "Sensor não encontrado"}, 404
@@ -248,15 +287,15 @@ def buscar_sensor(id_sensor):
 
 
 @api.post("/sensores")
-@auth.login_required(role="admin")
+@auth.login_required(role=["admin", "provisionador"])
 def criar_sensor():
     sensor, erro = _validar_sensor(request.get_json(silent=True))
     if erro:
         return {"erro": erro}, 400
     try:
         SensorDAO().inserir(sensor)
-    except sqlite3.IntegrityError:
-        BancoSQLite().conexao.rollback()
+    except IntegrityError:
+        rollback_conexao()
         return {"erro": "id_sensor já cadastrado"}, 409
     return (
         sensor.to_dict(),
@@ -282,7 +321,13 @@ def atualizar_sensor(id_sensor):
         return {
             "erro": "Não é possível alterar tipo_sensor de sensor com leituras vinculadas"
         }, 409
-    dao.atualizar(sensor)
+    try:
+        atualizados = dao.atualizar(sensor)
+    except IntegrityError:
+        rollback_conexao()
+        return {"erro": "Cruzamento informado não encontrado"}, 400
+    if atualizados == 0:
+        return {"erro": "Sensor não encontrado"}, 404
     return sensor.to_dict(), 200
 
 
@@ -290,17 +335,19 @@ def atualizar_sensor(id_sensor):
 @api.delete("/sensores/<int:id_sensor>")
 @auth.login_required(role="admin")
 def excluir_sensor(id_sensor):
+    if not eh_id_valido(id_sensor):
+        return {"erro": "Sensor não encontrado"}, 404
     try:
         removidos = SensorDAO().excluir(id_sensor)
-    except sqlite3.IntegrityError:
-        BancoSQLite().conexao.rollback()
+    except IntegrityError:
+        rollback_conexao()
         return {"erro": "Sensor possui leituras vinculadas"}, 409
     if removidos == 0:
         return {"erro": "Sensor não encontrado"}, 404
     return "", 204
 
 
-# --- Rotas de LEITURAS ---
+# Rotas de leituras
 @api.get("/leituras")
 @auth.login_required(role=["admin", "operador"])
 def listar_leituras():
@@ -313,8 +360,10 @@ def listar_leituras():
 
 
 @api.get("/leituras/<int:id_leitura>")
-@auth.login_required
+@auth.login_required(role=["admin", "operador", "controlador"])
 def buscar_leitura(id_leitura):
+    if not eh_id_valido(id_leitura):
+        return {"erro": "Leitura não encontrada"}, 404
     leitura = LeituraDAO().buscar(id_leitura)
     if leitura is None:
         return {"erro": "Leitura não encontrada"}, 404
@@ -333,12 +382,8 @@ def buscar_leitura(id_leitura):
 @auth.login_required(role=["admin", "controlador"])
 def criar_leitura():
     dados = request.get_json(silent=True)
-    sensor = None
-    if (
-        isinstance(dados, dict)
-        and type(dados.get("id_sensor")) is int
-        and dados["id_sensor"] > 0
-    ):
+    sensor = _NAO_BUSCADO
+    if isinstance(dados, dict) and eh_id_valido(dados.get("id_sensor")):
         sensor = SensorDAO().buscar(dados["id_sensor"])
         if sensor is not None:
             id_cruz = (
@@ -354,8 +399,8 @@ def criar_leitura():
         return {"erro": erro}, 400
     try:
         LeituraDAO().inserir(leitura)
-    except sqlite3.IntegrityError:
-        BancoSQLite().conexao.rollback()
+    except IntegrityError:
+        rollback_conexao()
         return {"erro": "id_leitura já cadastrado"}, 409
     return (
         leitura.to_dict(),
@@ -373,7 +418,12 @@ def atualizar_leitura(id_leitura):
     )
     if erro:
         return {"erro": erro}, 400
-    if LeituraDAO().atualizar(leitura) == 0:
+    try:
+        atualizados = LeituraDAO().atualizar(leitura)
+    except IntegrityError:
+        rollback_conexao()
+        return {"erro": "Sensor informado não encontrado"}, 400
+    if atualizados == 0:
         return {"erro": "Leitura não encontrada"}, 404
     return leitura.to_dict(), 200
 
@@ -381,12 +431,14 @@ def atualizar_leitura(id_leitura):
 @api.delete("/leituras/<int:id_leitura>")
 @auth.login_required(role="admin")
 def excluir_leitura(id_leitura):
+    if not eh_id_valido(id_leitura):
+        return {"erro": "Leitura não encontrada"}, 404
     if LeituraDAO().excluir(id_leitura) == 0:
         return {"erro": "Leitura não encontrada"}, 404
     return "", 204
 
 
-# --- JOINs de LEITURAS (Exemplos 2, 5, 6 e 10) ---
+# JOINs de leituras (Exemplos 2, 5, 6 e 10)
 # Exemplo 2: Consulta JOIN 2 - 5 maiores temperaturas registradas
 @api.get("/leituras/top-temperaturas")
 @auth.login_required(role=["admin", "operador"])
@@ -439,10 +491,10 @@ def leituras_alto_fluxo():
 
 # Exemplo 10: Consulta JOIN 10 - Últimas 5 leituras registradas no Cruzamento #1
 @api.get("/leituras/recentes")
-@auth.login_required
+@auth.login_required(role=["admin", "operador", "controlador"])
 def leituras_recentes():
     cruzamento = request.args.get("id_cruzamento", type=int)
-    if cruzamento is None or cruzamento <= 0:
+    if not eh_id_valido(cruzamento):
         return {"erro": "Informe id_cruzamento inteiro positivo"}, 400
     if not pode_acessar(cruzamento):
         return {"erro": "Acesso proibido"}, 403
@@ -452,7 +504,7 @@ def leituras_recentes():
     return retornos, 200
 
 
-# --- Rotas de RELATÓRIOS (Exemplos 3, 7, 8 e 9) ---
+# Rotas de relatórios (Exemplos 3, 7, 8 e 9)
 # Exemplo 3: Consulta JOIN 3 - Média do fluxo de veículos por cruzamento
 @api.get("/relatorios/media-veiculos")
 @auth.login_required(role=["admin", "operador"])
@@ -482,7 +534,7 @@ def relatorio_resumo_medicoes():
 def relatorio_pedestres_ciclo_longo():
     tipo = request.args.get("tipo_medicao", default="Fluxo_Pedestres")
     tempo = request.args.get("tempo_ciclo", type=int)
-    if tipo != "Fluxo_Pedestres" or tempo is None or tempo <= 0:
+    if tipo != "Fluxo_Pedestres" or not eh_id_valido(tempo):
         return {
             "erro": "Informe tipo_medicao=Fluxo_Pedestres e tempo_ciclo inteiro positivo"
         }, 400
@@ -503,6 +555,43 @@ def relatorio_sensores_ativos():
     if not retornos:
         return {"erro": "Não há sensores ativos"}, 404
     return retornos, 200
+
+
+# Rotas de usuários
+@api.get("/usuarios")
+@auth.login_required(role="admin")
+def listar_usuarios():
+    return [usuario.to_dict() for usuario in UsuarioDAO().listar()], 200
+
+
+@api.post("/usuarios")
+@auth.login_required(role=["admin", "provisionador"])
+def criar_usuario():
+    somente_controlador = auth.current_user().perfil == "provisionador"
+    usuario, erro, status = _validar_usuario(
+        request.get_json(silent=True),
+        somente_controlador=somente_controlador,
+    )
+    if erro:
+        return {"erro": erro}, status
+    try:
+        UsuarioDAO().inserir(usuario)
+    except IntegrityError:
+        rollback_conexao()
+        return {"erro": "login ou id_cruzamento já cadastrado"}, 409
+    return usuario.to_dict(), 201
+
+
+@api.delete("/usuarios/<login>")
+@auth.login_required(role="admin")
+def excluir_usuario(login):
+    if "\x00" in login:
+        return {"erro": "Usuário não encontrado"}, 404
+    if auth.current_user().login == login:
+        return {"erro": "Não é permitido excluir o próprio usuário autenticado"}, 409
+    if UsuarioDAO().excluir(login) == 0:
+        return {"erro": "Usuário não encontrado"}, 404
+    return "", 204
 
 
 @api.app_errorhandler(404)

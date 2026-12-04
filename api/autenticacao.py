@@ -1,6 +1,7 @@
 from flask_httpauth import HTTPBasicAuth
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from core.definitions import PERFIS_SEM_CRUZAMENTO
 from model.dao import UsuarioDAO
 
 auth = HTTPBasicAuth()
@@ -10,14 +11,14 @@ HASH_FICTICIO = generate_password_hash("senha-ficticia-nao-utilizada")
 
 @auth.verify_password
 def verificar_senha(login, senha):
-    if not login or not senha:
+    if not login or not senha or "\x00" in login:
         return None
     usuario = UsuarioDAO().buscar(login)
     senha_hash = usuario.senha_hash if usuario else HASH_FICTICIO
     if not check_password_hash(senha_hash, senha) or usuario is None:
         return None
     if (
-        usuario.perfil in ("admin", "operador")
+        usuario.perfil in PERFIS_SEM_CRUZAMENTO
         and usuario.id_cruzamento is None
     ) or (
         usuario.perfil == "controlador"
@@ -38,7 +39,11 @@ def pode_acessar(id_cruzamento):
         return False
     return (
         usuario.perfil in ("admin", "operador")
-        or usuario.id_cruzamento == id_cruzamento
+        or (
+            usuario.perfil == "controlador"
+            and id_cruzamento is not None
+            and usuario.id_cruzamento == id_cruzamento
+        )
     )
 
 

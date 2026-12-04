@@ -1,39 +1,46 @@
 import math
+import re
 from datetime import datetime
 
 from core.definitions import (
     ESTADOS_VALIDOS,
     LIMIARES_ALERTA_CRITICO,
     MAPA_SENSOR_MEDICAO,
+    PERFIS_SEM_CRUZAMENTO,
     PERFIS_VALIDOS,
     TEMPO_CICLO_MAX,
     TEMPO_CICLO_MIN,
     TIPOS_MEDICAO_VALIDOS,
+    eh_id_valido,
 )
+
+PADRAO_TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
 
 
 def _validar_texto_nao_vazio(valor, nome_campo):
     if not isinstance(valor, str) or not valor.strip():
         raise ValueError(f"{nome_campo} deve ser texto não vazio")
+    if "\x00" in valor:
+        raise ValueError(f"{nome_campo} contém caractere inválido")
     return valor.strip()
 
 
 def _validar_timestamp(timestamp):
     if not isinstance(timestamp, str) or not timestamp.strip():
         raise ValueError("timestamp deve ser texto não vazio")
+    if not PADRAO_TIMESTAMP.fullmatch(timestamp):
+        raise ValueError("timestamp deve estar no formato AAAA-MM-DD HH:MM:SS")
     try:
-        dt = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
+        datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
     except ValueError as erro:
         raise ValueError("timestamp deve estar no formato AAAA-MM-DD HH:MM:SS") from erro
-    if dt.strftime("%Y-%m-%d %H:%M:%S") != timestamp:
-        raise ValueError("timestamp deve estar no formato AAAA-MM-DD HH:MM:SS")
     return timestamp
 
 
 class Cruzamento:
     def __init__(self, id_cruzamento, via_principal, via_transversal,
                  tempo_ciclo=60):
-        if type(id_cruzamento) is not int or id_cruzamento <= 0:
+        if not eh_id_valido(id_cruzamento):
             raise ValueError("id_cruzamento deve ser inteiro positivo")
         self._id_cruzamento = id_cruzamento
         via_p = _validar_texto_nao_vazio(via_principal, "via_principal")
@@ -131,7 +138,7 @@ class Cruzamento:
 class Sensor:
     def __init__(self, id_sensor, tipo_sensor, estado_operacao="Ativo",
                  cruzamento=None):
-        if type(id_sensor) is not int or id_sensor <= 0:
+        if not eh_id_valido(id_sensor):
             raise ValueError("id_sensor deve ser inteiro positivo")
         if not isinstance(tipo_sensor, str) or tipo_sensor not in MAPA_SENSOR_MEDICAO:
             raise ValueError("tipo_sensor inválido")
@@ -203,7 +210,7 @@ class Sensor:
 
 class Leitura:
     def __init__(self, id_leitura, sensor, tipo_medicao, valor, timestamp):
-        if id_leitura is not None and (type(id_leitura) is not int or id_leitura <= 0):
+        if id_leitura is not None and not eh_id_valido(id_leitura):
             raise ValueError("id_leitura deve ser inteiro positivo")
         if not isinstance(sensor, Sensor):
             raise ValueError("sensor deve ser uma instância de Sensor")
@@ -236,11 +243,17 @@ class Leitura:
 
     @valor.setter
     def valor(self, novo_valor):
-        if type(novo_valor) not in (int, float) or not math.isfinite(novo_valor):
+        if type(novo_valor) not in (int, float):
             raise ValueError("valor deve ser numérico finito")
-        if self._tipo_medicao in ("Fluxo_Veiculos", "Fluxo_Pedestres") and novo_valor < 0:
+        try:
+            valor_float = float(novo_valor)
+        except OverflowError as erro:
+            raise ValueError("valor deve ser numérico finito") from erro
+        if not math.isfinite(valor_float):
+            raise ValueError("valor deve ser numérico finito")
+        if self._tipo_medicao in ("Fluxo_Veiculos", "Fluxo_Pedestres") and valor_float < 0:
             raise ValueError("valor de fluxo não pode ser negativo")
-        self._valor = float(novo_valor)
+        self._valor = valor_float
 
     @property
     def timestamp(self):
@@ -284,10 +297,10 @@ class Leitura:
 class Usuario:
     def __init__(self, login, senha_hash, perfil, id_cruzamento=None):
         if not isinstance(perfil, str) or perfil not in PERFIS_VALIDOS:
-            raise ValueError("perfil deve ser admin, operador ou controlador")
-        if perfil == "controlador" and (type(id_cruzamento) is not int or id_cruzamento <= 0):
+            raise ValueError(f"perfil deve ser um de: {', '.join(PERFIS_VALIDOS)}")
+        if perfil == "controlador" and not eh_id_valido(id_cruzamento):
             raise ValueError("controlador deve ter id_cruzamento inteiro e positivo")
-        if perfil in ("admin", "operador") and id_cruzamento is not None:
+        if perfil in PERFIS_SEM_CRUZAMENTO and id_cruzamento is not None:
             raise ValueError("não deve informar id_cruzamento para esse tipo de perfil")
         login_limpo = _validar_texto_nao_vazio(login, "login")
         if ":" in login_limpo:

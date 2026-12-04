@@ -48,12 +48,12 @@ CREATE TABLE IF NOT EXISTS usuarios (
     ),
     senha_hash TEXT NOT NULL CHECK (LENGTH(TRIM(senha_hash)) > 0),
     perfil TEXT NOT NULL CHECK (
-        perfil IN ('admin', 'operador', 'controlador')
+        perfil IN ('admin', 'operador', 'provisionador', 'controlador')
     ),
     id_cruzamento INTEGER UNIQUE,
     CHECK (
         (perfil = 'controlador' AND id_cruzamento IS NOT NULL AND id_cruzamento > 0)
-        OR (perfil IN ('admin', 'operador') AND id_cruzamento IS NULL)
+        OR (perfil IN ('admin', 'operador', 'provisionador') AND id_cruzamento IS NULL)
     ),
     FOREIGN KEY (id_cruzamento) REFERENCES cruzamentos(id_cruzamento)
         ON DELETE CASCADE

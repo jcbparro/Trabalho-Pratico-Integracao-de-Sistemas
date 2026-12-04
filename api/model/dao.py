@@ -1,4 +1,6 @@
-from core.banco import BancoSQLite
+from psycopg2.extras import RealDictCursor
+
+from core.banco import obter_conexao
 from model.modelos import Cruzamento, Leitura, Sensor, Usuario
 
 ALIASES_VALOR_PERMITIDOS = {
@@ -7,10 +9,33 @@ ALIASES_VALOR_PERMITIDOS = {
 }
 
 
-class CruzamentoDAO:
-    def __init__(self):
-        self.conexao = BancoSQLite().conexao
+class _BaseDAO:
+    @property
+    def conexao(self):
+        return obter_conexao()
 
+    def _cursor(self):
+        return self.conexao.cursor(cursor_factory=RealDictCursor)
+
+    def _buscar_um(self, sql, params=None):
+        with self._cursor() as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchone()
+
+    def _buscar_todos(self, sql, params=None):
+        with self._cursor() as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchall()
+
+    def _executar(self, sql, params=None):
+        with self._cursor() as cursor:
+            cursor.execute(sql, params)
+            afetadas = cursor.rowcount
+        self.conexao.commit()
+        return afetadas
+
+
+class CruzamentoDAO(_BaseDAO):
     @staticmethod
     def _da_linha(linha):
         return Cruzamento(linha["id_cruzamento"], linha["via_principal"], linha["via_transversal"], linha["tempo_ciclo"])
@@ -19,11 +44,10 @@ class CruzamentoDAO:
         sql = """
         INSERT INTO cruzamentos
             (id_cruzamento, via_principal, via_transversal, tempo_ciclo)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
         """
         valores = (cruzamento.id_cruzamento, cruzamento.via_principal, cruzamento.via_transversal, cruzamento.tempo_ciclo)
-        self.conexao.execute(sql, valores)
-        self.conexao.commit()
+        self._executar(sql, valores)
 
     def listar(self, localizacao=None):
         termo = localizacao.strip() if isinstance(localizacao, str) else ""
@@ -31,26 +55,26 @@ class CruzamentoDAO:
             sql = """
             SELECT *
             FROM cruzamentos
-            WHERE (via_principal || ' x ' || via_transversal) LIKE ?
+            WHERE (via_principal || ' x ' || via_transversal) ILIKE %s
             ORDER BY id_cruzamento
             """
-            linhas = self.conexao.execute(sql, (f"%{termo}%",)).fetchall()
+            linhas = self._buscar_todos(sql, (f"%{termo}%",))
         else:
             sql = """
             SELECT *
             FROM cruzamentos
             ORDER BY id_cruzamento
             """
-            linhas = self.conexao.execute(sql).fetchall()
+            linhas = self._buscar_todos(sql)
         return [self._da_linha(linha) for linha in linhas]
 
     def buscar(self, id_cruzamento):
         sql = """
         SELECT *
         FROM cruzamentos
-        WHERE id_cruzamento = ?
+        WHERE id_cruzamento = %s
         """
-        linha = self.conexao.execute(sql, (id_cruzamento,)).fetchone()
+        linha = self._buscar_um(sql, (id_cruzamento,))
         if linha is None:
             return None
         return self._da_linha(linha)
@@ -58,30 +82,23 @@ class CruzamentoDAO:
     def atualizar(self, cruzamento):
         sql = """
         UPDATE cruzamentos
-        SET via_principal = ?,
-            via_transversal = ?,
-            tempo_ciclo = ?
-        WHERE id_cruzamento = ?
+        SET via_principal = %s,
+            via_transversal = %s,
+            tempo_ciclo = %s
+        WHERE id_cruzamento = %s
         """
         valores = (cruzamento.via_principal, cruzamento.via_transversal, cruzamento.tempo_ciclo, cruzamento.id_cruzamento)
-        cursor = self.conexao.execute(sql, valores)
-        self.conexao.commit()
-        return cursor.rowcount
+        return self._executar(sql, valores)
 
     def excluir(self, id_cruzamento):
         sql = """
         DELETE FROM cruzamentos
-        WHERE id_cruzamento = ?
+        WHERE id_cruzamento = %s
         """
-        cursor = self.conexao.execute(sql, (id_cruzamento,))
-        self.conexao.commit()
-        return cursor.rowcount
+        return self._executar(sql, (id_cruzamento,))
 
 
-class SensorDAO:
-    def __init__(self):
-        self.conexao = BancoSQLite().conexao
-
+class SensorDAO(_BaseDAO):
     @staticmethod
     def _da_linha(linha, cruzamentos_cache=None):
         id_cruzamento = linha["id_cruzamento"]
@@ -98,20 +115,19 @@ class SensorDAO:
         sql = """
         INSERT INTO sensores
             (id_sensor, id_cruzamento, tipo_sensor, estado_operacao)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
         """
         id_cruz = sensor.cruzamento.id_cruzamento if sensor.cruzamento else None
         valores = (sensor.id_sensor, id_cruz, sensor.tipo_sensor, sensor.estado_operacao)
-        self.conexao.execute(sql, valores)
-        self.conexao.commit()
+        self._executar(sql, valores)
 
     def buscar(self, id_sensor, cruzamentos_cache=None):
         sql = """
         SELECT *
         FROM sensores
-        WHERE id_sensor = ?
+        WHERE id_sensor = %s
         """
-        linha = self.conexao.execute(sql, (id_sensor,)).fetchone()
+        linha = self._buscar_um(sql, (id_sensor,))
         if linha is None:
             return None
         return self._da_linha(linha, cruzamentos_cache=cruzamentos_cache)
@@ -122,7 +138,7 @@ class SensorDAO:
         FROM sensores
         ORDER BY id_sensor
         """
-        linhas = self.conexao.execute(sql).fetchall()
+        linhas = self._buscar_todos(sql)
         cruzamentos_cache = {}
         return [self._da_linha(linha, cruzamentos_cache=cruzamentos_cache) for linha in linhas]
 
@@ -130,10 +146,10 @@ class SensorDAO:
         sql = """
         SELECT 1
         FROM leituras
-        WHERE id_sensor = ?
+        WHERE id_sensor = %s
         LIMIT 1
         """
-        return self.conexao.execute(sql, (id_sensor,)).fetchone() is not None
+        return self._buscar_um(sql, (id_sensor,)) is not None
 
     def listar_detalhes_cruzamento(self, id_cruzamento):  # Exemplo 1
         sql = """
@@ -146,11 +162,10 @@ class SensorDAO:
         FROM sensores AS s
         JOIN cruzamentos AS c
             ON s.id_cruzamento = c.id_cruzamento
-        WHERE c.id_cruzamento = ?
+        WHERE c.id_cruzamento = %s
         ORDER BY s.id_sensor ASC
         """
-        linhas = self.conexao.execute(sql, (id_cruzamento,)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (id_cruzamento,))]
 
     def listar_por_estado(self, estado):  # Exemplo 4
         sql = """
@@ -162,11 +177,10 @@ class SensorDAO:
         FROM sensores AS s
         JOIN cruzamentos AS c
             ON s.id_cruzamento = c.id_cruzamento
-        WHERE s.estado_operacao = ?
+        WHERE s.estado_operacao = %s
         ORDER BY c.id_cruzamento ASC, s.id_sensor ASC
         """
-        linhas = self.conexao.execute(sql, (estado,)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (estado,))]
 
     def contar_ativos_por_cruzamento(self, estado="Ativo"):  # Exemplo 9
         sql = """
@@ -176,56 +190,46 @@ class SensorDAO:
         FROM cruzamentos AS c
         JOIN sensores AS s
             ON c.id_cruzamento = s.id_cruzamento
-        WHERE s.estado_operacao = ?
+        WHERE s.estado_operacao = %s
         GROUP BY c.id_cruzamento, c.via_principal, c.via_transversal
         ORDER BY sensores_ativos DESC, c.id_cruzamento ASC
         """
-        linhas = self.conexao.execute(sql, (estado,)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (estado,))]
 
     def listar_por_cruzamento(self, id_cruzamento):
         sql = """
         SELECT *
         FROM sensores
-        WHERE id_cruzamento = ?
+        WHERE id_cruzamento = %s
         ORDER BY id_sensor
         """
-        linhas = self.conexao.execute(sql, (id_cruzamento,)).fetchall()
+        linhas = self._buscar_todos(sql, (id_cruzamento,))
         if not linhas:
             return []
-        cruzamentos_cache = {
-            id_cruzamento: CruzamentoDAO().buscar(id_cruzamento)
-        }
+        cruzamentos_cache = {id_cruzamento: CruzamentoDAO().buscar(id_cruzamento)}
         return [self._da_linha(linha, cruzamentos_cache=cruzamentos_cache) for linha in linhas]
 
     def atualizar(self, sensor):
         sql = """
         UPDATE sensores
-        SET id_cruzamento = ?,
-            tipo_sensor = ?,
-            estado_operacao = ?
-        WHERE id_sensor = ?
+        SET id_cruzamento = %s,
+            tipo_sensor = %s,
+            estado_operacao = %s
+        WHERE id_sensor = %s
         """
         id_cruz = sensor.cruzamento.id_cruzamento if sensor.cruzamento else None
         valores = (id_cruz, sensor.tipo_sensor, sensor.estado_operacao, sensor.id_sensor)
-        cursor = self.conexao.execute(sql, valores)
-        self.conexao.commit()
-        return cursor.rowcount
+        return self._executar(sql, valores)
 
     def excluir(self, id_sensor):
         sql = """
         DELETE FROM sensores
-        WHERE id_sensor = ?
+        WHERE id_sensor = %s
         """
-        cursor = self.conexao.execute(sql, (id_sensor,))
-        self.conexao.commit()
-        return cursor.rowcount
+        return self._executar(sql, (id_sensor,))
 
 
-class LeituraDAO:
-    def __init__(self):
-        self.conexao = BancoSQLite().conexao
-
+class LeituraDAO(_BaseDAO):
     @staticmethod
     def _da_linha(linha, sensores_cache=None, cruzamentos_cache=None):
         id_sensor = linha["id_sensor"]
@@ -239,16 +243,37 @@ class LeituraDAO:
         return Leitura(linha["id_leitura"], sensor, linha["tipo_medicao"], linha["valor"], linha["timestamp"])
 
     def inserir(self, leitura):
+        if leitura.id_leitura is None:
+            sql = """
+            INSERT INTO leituras
+                (id_sensor, tipo_medicao, valor, timestamp)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id_leitura
+            """
+            valores = (leitura.sensor.id_sensor, leitura.tipo_medicao, leitura.valor, leitura.timestamp)
+            with self._cursor() as cursor:
+                cursor.execute(sql, valores)
+                leitura._id_leitura = cursor.fetchone()["id_leitura"]
+            self.conexao.commit()
+            return
+
         sql = """
         INSERT INTO leituras
             (id_leitura, id_sensor, tipo_medicao, valor, timestamp)
-        VALUES (?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s)
+        """
+        sql_seq = """
+        SELECT setval(
+            pg_get_serial_sequence('leituras', 'id_leitura'),
+            GREATEST((SELECT COALESCE(MAX(id_leitura), 1) FROM leituras), 1),
+            true
+        )
         """
         valores = (leitura.id_leitura, leitura.sensor.id_sensor, leitura.tipo_medicao, leitura.valor, leitura.timestamp)
-        cursor = self.conexao.execute(sql, valores)
+        with self._cursor() as cursor:
+            cursor.execute(sql, valores)
+            cursor.execute(sql_seq)
         self.conexao.commit()
-        if leitura.id_leitura is None:
-            leitura._id_leitura = cursor.lastrowid
 
     def listar(self):
         sql = """
@@ -256,7 +281,7 @@ class LeituraDAO:
         FROM leituras
         ORDER BY id_leitura
         """
-        linhas = self.conexao.execute(sql).fetchall()
+        linhas = self._buscar_todos(sql)
         cruzamentos_cache = {}
         sensores_cache = {}
         return [self._da_linha(linha, sensores_cache=sensores_cache, cruzamentos_cache=cruzamentos_cache) for linha in linhas]
@@ -274,12 +299,11 @@ class LeituraDAO:
             ON l.id_sensor = s.id_sensor
         JOIN cruzamentos AS c
             ON s.id_cruzamento = c.id_cruzamento
-        WHERE l.tipo_medicao = ?
+        WHERE l.tipo_medicao = %s
         ORDER BY l.valor DESC, l.id_leitura DESC
         LIMIT 5
         """
-        linhas = self.conexao.execute(sql, (tipo_medicao,)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (tipo_medicao,))]
 
     def media_veiculos(self, tipo_medicao="Fluxo_Veiculos"):  # Exemplo 3
         sql = """
@@ -287,18 +311,17 @@ class LeituraDAO:
                (c.via_principal || ' x ' || c.via_transversal) AS localizacao,
                c.tempo_ciclo,
                COUNT(*) AS qtd_leituras,
-               ROUND(AVG(l.valor), 2) AS media_veiculos
+               ROUND(AVG(l.valor)::numeric, 2)::double precision AS media_veiculos
         FROM cruzamentos AS c
         JOIN sensores AS s
             ON s.id_cruzamento = c.id_cruzamento
         JOIN leituras AS l
             ON l.id_sensor = s.id_sensor
-        WHERE l.tipo_medicao = ?
+        WHERE l.tipo_medicao = %s
         GROUP BY c.id_cruzamento, c.via_principal, c.via_transversal, c.tempo_ciclo
         ORDER BY media_veiculos DESC, c.id_cruzamento ASC
         """
-        linhas = self.conexao.execute(sql, (tipo_medicao,)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (tipo_medicao,))]
 
     def alertas_criticos(self, tipo_medicao, valor_minimo, alias_valor="temperatura_c"):  # Exemplos 5 e 6
         if alias_valor not in ALIASES_VALOR_PERMITIDOS:
@@ -314,45 +337,42 @@ class LeituraDAO:
             ON l.id_sensor = s.id_sensor
         JOIN cruzamentos AS c
             ON s.id_cruzamento = c.id_cruzamento
-        WHERE l.tipo_medicao = ?
-          AND l.valor >= ?
+        WHERE l.tipo_medicao = %s
+          AND l.valor >= %s
         ORDER BY l.valor DESC, l.id_leitura DESC
         """
-        linhas = self.conexao.execute(sql, (tipo_medicao, valor_minimo)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (tipo_medicao, valor_minimo))]
 
     def resumo_medicoes(self):  # Exemplo 7
         sql = """
         SELECT l.tipo_medicao,
                COUNT(*) AS quantidade_leituras,
-               ROUND(AVG(l.valor), 2) AS media_valor
+               ROUND(AVG(l.valor)::numeric, 2)::double precision AS media_valor
         FROM sensores AS s
         JOIN leituras AS l
             ON s.id_sensor = l.id_sensor
         GROUP BY l.tipo_medicao
         ORDER BY quantidade_leituras DESC, l.tipo_medicao ASC
         """
-        linhas = self.conexao.execute(sql).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql)]
 
     def pedestres_ciclo_longo(self, tipo_medicao="Fluxo_Pedestres", tempo_ciclo=90):  # Exemplo 8
         sql = """
         SELECT c.id_cruzamento,
                (c.via_principal || ' x ' || c.via_transversal) AS localizacao,
                c.tempo_ciclo,
-               ROUND(AVG(l.valor), 2) AS media_pedestres
+               ROUND(AVG(l.valor)::numeric, 2)::double precision AS media_pedestres
         FROM cruzamentos AS c
         JOIN sensores AS s
             ON c.id_cruzamento = s.id_cruzamento
         JOIN leituras AS l
             ON s.id_sensor = l.id_sensor
-        WHERE l.tipo_medicao = ?
-          AND c.tempo_ciclo >= ?
+        WHERE l.tipo_medicao = %s
+          AND c.tempo_ciclo >= %s
         GROUP BY c.id_cruzamento, c.via_principal, c.via_transversal, c.tempo_ciclo
         ORDER BY media_pedestres DESC, c.id_cruzamento ASC
         """
-        linhas = self.conexao.execute(sql, (tipo_medicao, tempo_ciclo)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (tipo_medicao, tempo_ciclo))]
 
     def recentes_por_cruzamento(self, id_cruzamento):  # Exemplo 10
         sql = """
@@ -364,20 +384,19 @@ class LeituraDAO:
         FROM leituras AS l
         JOIN sensores AS s
             ON l.id_sensor = s.id_sensor
-        WHERE s.id_cruzamento = ?
+        WHERE s.id_cruzamento = %s
         ORDER BY l.timestamp DESC, l.id_leitura DESC
         LIMIT 5
         """
-        linhas = self.conexao.execute(sql, (id_cruzamento,)).fetchall()
-        return [dict(linha) for linha in linhas]
+        return [dict(linha) for linha in self._buscar_todos(sql, (id_cruzamento,))]
 
     def buscar(self, id_leitura):
         sql = """
         SELECT *
         FROM leituras
-        WHERE id_leitura = ?
+        WHERE id_leitura = %s
         """
-        linha = self.conexao.execute(sql, (id_leitura,)).fetchone()
+        linha = self._buscar_um(sql, (id_leitura,))
         if linha is None:
             return None
         return self._da_linha(linha)
@@ -386,10 +405,10 @@ class LeituraDAO:
         sql = """
         SELECT *
         FROM leituras
-        WHERE tipo_medicao = ?
+        WHERE tipo_medicao = %s
         ORDER BY timestamp, id_leitura
         """
-        linhas = self.conexao.execute(sql, (tipo_medicao,)).fetchall()
+        linhas = self._buscar_todos(sql, (tipo_medicao,))
         cruzamentos_cache = {}
         sensores_cache = {}
         return [self._da_linha(linha, sensores_cache=sensores_cache, cruzamentos_cache=cruzamentos_cache) for linha in linhas]
@@ -397,31 +416,24 @@ class LeituraDAO:
     def atualizar(self, leitura):
         sql = """
         UPDATE leituras
-        SET id_sensor = ?,
-            tipo_medicao = ?,
-            valor = ?,
-            timestamp = ?
-        WHERE id_leitura = ?
+        SET id_sensor = %s,
+            tipo_medicao = %s,
+            valor = %s,
+            timestamp = %s
+        WHERE id_leitura = %s
         """
         valores = (leitura.sensor.id_sensor, leitura.tipo_medicao, leitura.valor, leitura.timestamp, leitura.id_leitura)
-        cursor = self.conexao.execute(sql, valores)
-        self.conexao.commit()
-        return cursor.rowcount
+        return self._executar(sql, valores)
 
     def excluir(self, id_leitura):
         sql = """
         DELETE FROM leituras
-        WHERE id_leitura = ?
+        WHERE id_leitura = %s
         """
-        cursor = self.conexao.execute(sql, (id_leitura,))
-        self.conexao.commit()
-        return cursor.rowcount
+        return self._executar(sql, (id_leitura,))
 
 
-class UsuarioDAO:
-    def __init__(self):
-        self.conexao = BancoSQLite().conexao
-
+class UsuarioDAO(_BaseDAO):
     @staticmethod
     def _da_linha(linha):
         return Usuario(linha["login"], linha["senha_hash"], linha["perfil"], linha["id_cruzamento"])
@@ -430,19 +442,43 @@ class UsuarioDAO:
         sql = """
         INSERT INTO usuarios
             (login, senha_hash, perfil, id_cruzamento)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
         """
         valores = (usuario.login, usuario.senha_hash, usuario.perfil, usuario.id_cruzamento)
-        self.conexao.execute(sql, valores)
-        self.conexao.commit()
+        self._executar(sql, valores)
+
+    def inserir_se_nao_existir(self, usuario):
+        sql = """
+        INSERT INTO usuarios
+            (login, senha_hash, perfil, id_cruzamento)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (login) DO NOTHING
+        """
+        valores = (usuario.login, usuario.senha_hash, usuario.perfil, usuario.id_cruzamento)
+        return self._executar(sql, valores) > 0
 
     def buscar(self, login):
         sql = """
-        SELECT *
+        SELECT login, senha_hash, perfil, id_cruzamento
         FROM usuarios
-        WHERE login = ?
+        WHERE login = %s
         """
-        linha = self.conexao.execute(sql, (login,)).fetchone()
+        linha = self._buscar_um(sql, (login,))
         if linha is None:
             return None
         return self._da_linha(linha)
+
+    def listar(self):
+        sql = """
+        SELECT login, senha_hash, perfil, id_cruzamento
+        FROM usuarios
+        ORDER BY login
+        """
+        return [self._da_linha(linha) for linha in self._buscar_todos(sql)]
+
+    def excluir(self, login):
+        sql = """
+        DELETE FROM usuarios
+        WHERE login = %s
+        """
+        return self._executar(sql, (login,))

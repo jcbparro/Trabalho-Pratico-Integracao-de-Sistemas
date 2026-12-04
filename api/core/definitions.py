@@ -1,8 +1,4 @@
-from pathlib import Path
-
-NOME_BANCO = "semaforos.db"
-ARQUIVO_BANCO = Path(__file__).resolve().parents[1] / NOME_BANCO
-DEBUG = True
+import os
 
 # Catálogos e limites de domínio
 CATALOGO_SENSORES = (
@@ -22,7 +18,17 @@ LIMIARES_ALERTA_CRITICO = {
 
 TEMPO_CICLO_MIN = 15
 TEMPO_CICLO_MAX = 180
-TEMPOS_CICLO_POPULACAO = (45, 60, 75, 90, 120)
+ID_INT_MAX = 2_147_483_647
 
 # Perfis válidos na autenticação
-PERFIS_VALIDOS = ("admin", "operador", "controlador")
+PERFIS_SEM_CRUZAMENTO = ("admin", "operador", "provisionador")
+PERFIS_VALIDOS = (*PERFIS_SEM_CRUZAMENTO, "controlador")
+
+
+def eh_id_valido(valor):
+    return type(valor) is int and 1 <= valor <= ID_INT_MAX
+
+
+def obter_debug():
+    valor = os.environ.get("FLASK_DEBUG", "false").strip().lower()
+    return valor in ("1", "true", "sim", "yes")
