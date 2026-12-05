@@ -79,6 +79,7 @@ def test_finais_de_linha_lf_estrito():
     alvos = [
         REPO_ROOT / "run.sh",
         REPO_ROOT / "api" / "entrypoint.sh",
+        REPO_ROOT / "README.md",
         *sorted((REPO_ROOT / "tests").glob("*.py")),
     ]
     for caminho in alvos:
@@ -94,3 +95,7 @@ def test_estilo_e_ausencia_credenciais_hardcoded():
         if caminho.name != "test_higiene.py":
             assert not padrao_decorativo.search(texto), f"Bloco decorativo encontrado em {caminho}"
             assert not padrao_senha_demo.search(texto), f"Senha hardcoded encontrada em {caminho}"
+
+    readme_texto = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert not re.search(r"={4,}", readme_texto), "Bloco decorativo encontrado em README.md"
+    assert not re.search(r"""(?:["'`]|:\s*)1234(?:\b|["'`])""", readme_texto), "Senha hardcoded encontrada em README.md"
