@@ -1,0 +1,295 @@
+import base64
+import json
+import sqlite3
+import subprocess
+import threading
+
+import pytest
+
+from controlador.banco_local import BancoLocal
+from controlador.cliente_httpie import ClienteHTTPie, FILTRO_WARNING_PKG, RespostaHTTP
+from controlador.gerador import GeradorTelemetria
+import controlador.main as ctrl_main
+
+
+def test_banco_local_schema_fks_checks_e_store_and_forward(tmp_path):
+    db_path = tmp_path / "controlador.db"
+    with BancoLocal(db_path) as banco:
+        modo = banco.conexao.execute("PRAGMA journal_mode").fetchone()[0]
+        assert modo.lower() == "wal"
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.conexao.execute(
+                "INSERT INTO sensores_locais (id_sensor, id_cruzamento, tipo_sensor, estado_operacao) "
+                "VALUES (1, 999, 'Camera_Veiculos', 'Ativo')"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.conexao.execute(
+                "INSERT INTO cruzamentos_locais (id_cruzamento, via_principal, via_transversal, tempo_ciclo, login_controlador) "
+                "VALUES (1, 'Av. Igual', 'Av. Igual', 60, 'controlador_1')"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.conexao.execute(
+                "INSERT INTO cruzamentos_locais (id_cruzamento, via_principal, via_transversal, tempo_ciclo, login_controlador) "
+                "VALUES (1, 'Av. A', 'Rua B', 10, 'controlador_1')"
+            )
+
+        gerador = GeradorTelemetria(seed=42)
+        cruzamentos = gerador.gerar_cruzamentos(1)
+        sensores = gerador.gerar_sensores(cruzamentos)
+        leituras = gerador.gerar_leituras_iniciais(cruzamentos, sensores, 3)
+        banco.salvar_topologia_inicial(cruzamentos, sensores, leituras)
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.inserir_leitura(1, "Fluxo_Veiculos", -1.0, "2026-12-01 10:00:00")
+
+        assert banco.marcar_cruzamento_sincronizado(1) == 1
+        assert banco.marcar_sensor_sincronizado(1) == 1
+        pendentes = banco.listar_leituras_pendentes()
+        id_local = pendentes[0]["id_local"]
+
+        assert banco.registrar_falha_leitura(id_local, status_http=503, erro="indisponivel") == 1
+        assert banco.marcar_leitura_enviada(id_local, 77, status_http=201, enviado_em="2026-12-01 10:10:00") == 1
+
+        # Preserva registro já enviado mesmo com chamadas posteriores
+        assert banco.marcar_leitura_enviada(id_local, 99, status_http=201, enviado_em="2026-12-01 10:15:00") == 0
+        assert banco.registrar_falha_leitura(id_local, status_http=500, erro="tarde") == 0
+
+        linha = banco.conexao.execute(
+            "SELECT enviado, id_leitura_api, tentativas, ultimo_erro FROM leituras_locais WHERE id_local = ?",
+            (id_local,),
+        ).fetchone()
+        assert linha["enviado"] == 1
+        assert linha["id_leitura_api"] == 77
+        assert linha["tentativas"] == 2
+        assert linha["ultimo_erro"] is None
+
+
+def test_gerador_telemetria_determinismo_e_limites():
+    from datetime import datetime
+
+    ref = datetime(2026, 12, 1, 12, 0, 0)
+    g1 = GeradorTelemetria(seed=123)
+    g2 = GeradorTelemetria(seed=123)
+
+    c1 = g1.gerar_cruzamentos(3)
+    s1 = g1.gerar_sensores(c1)
+    l1 = g1.gerar_leituras_iniciais(c1, s1, 10, referencia=ref)
+
+    c2 = g2.gerar_cruzamentos(3)
+    s2 = g2.gerar_sensores(c2)
+    l2 = g2.gerar_leituras_iniciais(c2, s2, 10, referencia=ref)
+
+    assert c1 == c2 and s1 == s2 and l1 == l2
+    assert c1[0]["tempo_ciclo"] >= 90
+    assert all(s["estado_operacao"] == "Ativo" for s in s1 if s["id_cruzamento"] == 1)
+    assert any(l["tipo_medicao"] == "Temperatura" and l["valor"] >= 75.0 for l in l1)
+    assert any(l["tipo_medicao"] == "Fluxo_Pedestres" and l["valor"] >= 30.0 for l in l1)
+    assert any(l["tipo_medicao"] == "Fluxo_Veiculos" and l["valor"] >= 50.0 for l in l1)
+
+    g_min = GeradorTelemetria(seed=1)
+    c_min = g_min.gerar_cruzamentos(1)
+    s_min = g_min.gerar_sensores(c_min)
+    assert len(s_min) == 3
+    assert g_min.gerar_leituras_iniciais(c_min, s_min, 0, referencia=ref) == []
+    assert len(g_min.gerar_leituras_iniciais(c_min, s_min, 1, referencia=ref)) == 1
+    assert len(g_min.gerar_leituras_iniciais(c_min, s_min, 2, referencia=ref)) == 2
+
+    with pytest.raises(ValueError):
+        g_min.gerar_cruzamentos(0)
+    with pytest.raises(ValueError):
+        g_min.gerar_leituras_iniciais(c_min, s_min, -1)
+
+
+def test_cliente_httpie_comando_parsing_e_sanitizacao(monkeypatch):
+    chamadas = []
+
+    def fake_run(cmd, **kwargs):
+        chamadas.append((cmd, kwargs))
+        if cmd[-2] == "GET":
+            stdout = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\": \"ok\"}"
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="pkg_resources is deprecated\n")
+        stdout = (
+            "HTTP/1.1 100 Continue\r\n\r\n"
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n\r\n"
+            "{\"id_leitura\": 12, \"via\": \"Av. São João\"}"
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    cliente = ClienteHTTPie("http://api:5000", "=chave-secreta")
+
+    saude = cliente.verificar_saude()
+    assert saude == RespostaHTTP(200, {"status": "ok"}, None)
+    cmd_get, kw_get = chamadas[0]
+    assert "--pretty=none" in cmd_get
+    assert "--print=hb" in cmd_get
+    assert "--ignore-stdin" in cmd_get
+    assert "X-API-Key: =chave-secreta" not in cmd_get
+    assert FILTRO_WARNING_PKG in kw_get["env"]["PYTHONWARNINGS"]
+
+    resp_post = cliente.enviar_leitura(
+        {"id_sensor": 1, "tipo_medicao": "Temperatura", "valor": 30.0, "timestamp": "2026-12-01 10:00:00"},
+        "controlador_1",
+        "senha_super_secreta",
+    )
+    assert resp_post.status == 201
+    assert resp_post.dados["id_leitura"] == 12
+    cmd_post, kw_post = chamadas[1]
+    assert "--ignore-stdin" not in cmd_post
+    assert "--auth-type=basic" in cmd_post
+    assert "--auth=controlador_1:senha_super_secreta" in cmd_post
+    assert "X-API-Key: =chave-secreta" in cmd_post
+    assert json.loads(kw_post["input"])["id_sensor"] == 1
+
+    # Sanitização de segredos e Base64 em erros
+    par_b64 = base64.b64encode(b"prov:pwd_prov").decode("ascii")
+
+    def fake_run_erro(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr=(
+                "UserWarning: pkg_resources is deprecated\n"
+                f"Falha com =chave-secreta, Basic {par_b64} e senha_ctrl_alvo"
+            ),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run_erro)
+    resp_err = cliente.criar_usuario_controlador("controlador_1", "senha_ctrl_alvo", 1, "prov", "pwd_prov")
+    assert resp_err.status is None
+    assert "pkg_resources" not in resp_err.erro
+    assert "=chave-secreta" not in resp_err.erro
+    assert par_b64 not in resp_err.erro
+    assert "senha_ctrl_alvo" not in resp_err.erro
+    assert "***" in resp_err.erro
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired("http", 10)))
+    assert "Timeout" in cliente.verificar_saude().erro
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError()))
+    assert "não encontrado" in cliente.verificar_saude().erro
+
+
+def test_carregar_configuracao_controlador(monkeypatch):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
+    for var in ("API_URL", "API_KEY", "SQLITE_PATH", "PROVISIONADOR_USER", "PROVISIONADOR_PASSWORD", "CONTROLADOR_PASSWORD"):
+        monkeypatch.delenv(var, raising=False)
+
+    with pytest.raises(RuntimeError, match="API_URL"):
+        ctrl_main.carregar_configuracao()
+
+    monkeypatch.setenv("API_URL", "http://127.0.0.1:5000/")
+    monkeypatch.setenv("API_KEY", "chave-local")
+    monkeypatch.setenv("SQLITE_PATH", "/tmp/ctrl.db")
+    monkeypatch.setenv("PROVISIONADOR_USER", "prov:invalido")
+    monkeypatch.setenv("PROVISIONADOR_PASSWORD", "p_pass")
+    monkeypatch.setenv("CONTROLADOR_PASSWORD", "c_pass")
+    with pytest.raises(RuntimeError, match="PROVISIONADOR_USER"):
+        ctrl_main.carregar_configuracao()
+
+    monkeypatch.setenv("PROVISIONADOR_USER", "prov")
+    monkeypatch.setenv("CONTROLADOR_INTERVALO_SEGUNDOS", "0")
+    monkeypatch.setenv("CONTROLADOR_SEED", "7")
+    cfg = ctrl_main.carregar_configuracao()
+    assert cfg.api_url == "http://127.0.0.1:5000"
+    assert cfg.intervalo_segundos == 0.0
+    assert cfg.seed == 7
+
+
+class _ClienteFalso:
+    def __init__(self, modo="ok"):
+        self.api_url = "http://api:5000"
+        self.modo = modo
+        self.chamadas_leitura = 0
+        self._seq_id = 100
+
+    def verificar_saude(self):
+        if self.modo == "offline":
+            return RespostaHTTP(None, None, "sem rede")
+        return RespostaHTTP(200, {"status": "ok"}, None)
+
+    def criar_cruzamento(self, cruzamento, usuario, senha):
+        if self.modo == "409":
+            return RespostaHTTP(409, {"erro": "ja existe"}, "ja existe")
+        return RespostaHTTP(201, cruzamento, None)
+
+    def criar_usuario_controlador(self, login, senha_ctrl, id_cruzamento, usuario, senha):
+        if self.modo == "409":
+            return RespostaHTTP(409, {"erro": "ja existe"}, "ja existe")
+        return RespostaHTTP(201, {"login": login, "perfil": "controlador", "id_cruzamento": id_cruzamento}, None)
+
+    def criar_sensor(self, sensor, usuario, senha):
+        if self.modo == "409":
+            return RespostaHTTP(409, {"erro": "ja existe"}, "ja existe")
+        return RespostaHTTP(201, sensor, None)
+
+    def enviar_leitura(self, leitura, login_controlador, senha_controlador):
+        self.chamadas_leitura += 1
+        if self.modo == "falha_503":
+            return RespostaHTTP(503, {"erro": "indisponivel"}, "indisponivel")
+        self._seq_id += 1
+        return RespostaHTTP(201, {"id_leitura": self._seq_id}, None)
+
+
+def test_orquestracao_store_and_forward_lote_e_continuo(tmp_path):
+    db_path = tmp_path / "orq.db"
+    cfg_lote = ctrl_main.ConfiguracaoControlador(
+        api_url="http://api:5000",
+        api_key="chave-local",
+        sqlite_path=str(db_path),
+        provisionador_user="prov",
+        provisionador_password="p_pass",
+        controlador_password="c_pass",
+        n_cruzamentos=1,
+        leituras_iniciais=3,
+        intervalo_segundos=0.0,
+        seed=5,
+    )
+
+    # 1a execução falha com 503 na primeira leitura e interrompe rápido preservando pendências
+    cliente_503 = _ClienteFalso(modo="falha_503")
+    assert ctrl_main.executar(config=cfg_lote, cliente=cliente_503, instalar_sinais=False) == 1
+    assert cliente_503.chamadas_leitura == 1
+
+    with BancoLocal(db_path) as banco:
+        resumo = banco.resumo()
+        assert resumo["cruzamentos_sincronizados"] == 1
+        assert resumo["sensores_sincronizados"] == 3
+        assert resumo["leituras_pendentes"] == 3
+
+    # 2a execução recupera tudo de forma idempotente (409 na topologia + 201 nas leituras)
+    cliente_ok = _ClienteFalso(modo="409")
+    assert ctrl_main.executar(config=cfg_lote, cliente=cliente_ok, instalar_sinais=False) == 0
+    assert cliente_ok.chamadas_leitura == 3
+
+    with BancoLocal(db_path) as banco:
+        resumo = banco.resumo()
+        assert resumo["leituras_enviadas"] == 3
+        assert resumo["leituras_pendentes"] == 0
+
+    # Modo contínuo gera ciclo e encerra via Event
+    evento = threading.Event()
+
+    class _ClienteContinuo(_ClienteFalso):
+        def enviar_leitura(self, leitura, login_controlador, senha_controlador):
+            resp = super().enviar_leitura(leitura, login_controlador, senha_controlador)
+            evento.set()
+            return resp
+
+    cfg_cont = ctrl_main.ConfiguracaoControlador(
+        api_url="http://api:5000",
+        api_key="chave-local",
+        sqlite_path=str(tmp_path / "cont.db"),
+        provisionador_user="prov",
+        provisionador_password="p_pass",
+        controlador_password="c_pass",
+        n_cruzamentos=1,
+        leituras_iniciais=0,
+        intervalo_segundos=0.01,
+        seed=5,
+    )
+    assert ctrl_main.executar(config=cfg_cont, cliente=_ClienteContinuo(), evento_parada=evento, instalar_sinais=False) == 0
