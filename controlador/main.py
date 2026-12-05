@@ -148,6 +148,10 @@ def aguardar_api(cliente, evento_parada, max_tentativas=30, intervalo=2.0):
     return False
 
 
+def _erro_fatal_lote(status):
+    return status is None or status >= 500 or status in (401, 403)
+
+
 def sincronizar_topologia(banco, cliente, config, evento_parada=None):
     cruz_sinc = 0
     falha_transporte = False
@@ -166,7 +170,7 @@ def sincronizar_topologia(banco, cliente, config, evento_parada=None):
                 resp_cruz.status,
                 resp_cruz.erro,
             )
-            if resp_cruz.status is None or resp_cruz.status >= 500:
+            if _erro_fatal_lote(resp_cruz.status):
                 falha_transporte = True
                 break
             continue
@@ -185,7 +189,7 @@ def sincronizar_topologia(banco, cliente, config, evento_parada=None):
                 resp_user.status,
                 resp_user.erro,
             )
-            if resp_user.status is None or resp_user.status >= 500:
+            if _erro_fatal_lote(resp_user.status):
                 falha_transporte = True
                 break
             continue
@@ -213,7 +217,7 @@ def sincronizar_topologia(banco, cliente, config, evento_parada=None):
                     resp_sens.status,
                     resp_sens.erro,
                 )
-                if resp_sens.status is None or resp_sens.status >= 500:
+                if _erro_fatal_lote(resp_sens.status):
                     break
 
     return {"cruzamentos": cruz_sinc, "sensores": sens_sinc}
@@ -245,7 +249,7 @@ def drenar_leituras_pendentes(banco, cliente, config, evento_parada=None):
                 resp.status,
                 erro,
             )
-            if resp.status is None or resp.status >= 500:
+            if _erro_fatal_lote(resp.status):
                 break
     return {"enviadas": enviadas, "falhas": falhas}
 

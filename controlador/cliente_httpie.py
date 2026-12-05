@@ -3,11 +3,13 @@ import base64
 from dataclasses import dataclass
 import json
 import math
+import os
 import re
 import subprocess
 from typing import Any
 
 PADRAO_STATUS_HTTP = re.compile(r"^HTTP/\S+\s+(\d{3})\b")
+FILTRO_WARNING_PKG = "ignore:pkg_resources is deprecated:UserWarning"
 
 
 @dataclass(frozen=True)
@@ -24,10 +26,23 @@ def _sanitizar_texto(texto, segredos):
     return " ".join(limpo.split())[:300]
 
 
+def _extrair_erro_stderr(stderr, returncode):
+    linhas = [
+        ln.strip()
+        for ln in (stderr or "").splitlines()
+        if ln.strip() and "pkg_resources is deprecated" not in ln
+    ]
+    if linhas:
+        return " | ".join(linhas[-3:])
+    if stderr and stderr.strip():
+        return stderr.strip()
+    return f"Falha HTTPie (código {returncode})"
+
+
 def _interpretar_saida(stdout, stderr, returncode, segredos):
     texto = (stdout or "").replace("\r\n", "\n")
     if not texto.lstrip().startswith("HTTP/"):
-        detalhe = stderr.strip() if stderr and stderr.strip() else f"Falha HTTPie (código {returncode})"
+        detalhe = _extrair_erro_stderr(stderr, returncode)
         return RespostaHTTP(None, None, _sanitizar_texto(detalhe, segredos))
 
     bloco = texto.lstrip()
@@ -127,6 +142,11 @@ class ClienteHTTPie:
             cmd.append("Content-Type: application/json")
             entrada = json.dumps(payload, ensure_ascii=False)
 
+        env = os.environ.copy()
+        warnings_atual = env.get("PYTHONWARNINGS", "").strip()
+        if FILTRO_WARNING_PKG not in warnings_atual:
+            env["PYTHONWARNINGS"] = f"{warnings_atual},{FILTRO_WARNING_PKG}" if warnings_atual else FILTRO_WARNING_PKG
+
         try:
             proc = subprocess.run(
                 cmd,
@@ -136,6 +156,7 @@ class ClienteHTTPie:
                 encoding="utf-8",
                 errors="replace",
                 timeout=self.timeout + 5,
+                env=env,
                 check=False,
             )
         except FileNotFoundError:

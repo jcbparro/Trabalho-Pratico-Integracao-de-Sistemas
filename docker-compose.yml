@@ -1,0 +1,82 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Defina POSTGRES_DB no .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Defina POSTGRES_USER no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/schema_postgres.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    networks:
+      - rede_semaforos
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  api:
+    build: ./api
+    ports:
+      - "127.0.0.1:${API_PORT:-5000}:5000"
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST:-db}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:?Defina POSTGRES_DB no .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Defina POSTGRES_USER no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env}
+      API_KEY: ${API_KEY:?Defina API_KEY no .env}
+      FLASK_DEBUG: ${FLASK_DEBUG:-false}
+      ADMIN_USER: ${ADMIN_USER:?Defina ADMIN_USER no .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Defina ADMIN_PASSWORD no .env}
+      OPERADOR_USER: ${OPERADOR_USER:?Defina OPERADOR_USER no .env}
+      OPERADOR_PASSWORD: ${OPERADOR_PASSWORD:?Defina OPERADOR_PASSWORD no .env}
+      PROVISIONADOR_USER: ${PROVISIONADOR_USER:?Defina PROVISIONADOR_USER no .env}
+      PROVISIONADOR_PASSWORD: ${PROVISIONADOR_PASSWORD:?Defina PROVISIONADOR_PASSWORD no .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - rede_semaforos
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  controlador:
+    build: ./controlador
+    environment:
+      API_URL: ${API_URL:-http://api:5000}
+      API_KEY: ${API_KEY:?Defina API_KEY no .env}
+      SQLITE_PATH: ${SQLITE_PATH:-/data/controlador.db}
+      PROVISIONADOR_USER: ${PROVISIONADOR_USER:?Defina PROVISIONADOR_USER no .env}
+      PROVISIONADOR_PASSWORD: ${PROVISIONADOR_PASSWORD:?Defina PROVISIONADOR_PASSWORD no .env}
+      CONTROLADOR_PASSWORD: ${CONTROLADOR_PASSWORD:?Defina CONTROLADOR_PASSWORD no .env}
+      CONTROLADOR_N_CRUZAMENTOS: ${CONTROLADOR_N_CRUZAMENTOS:-5}
+      CONTROLADOR_LEITURAS_INICIAIS: ${CONTROLADOR_LEITURAS_INICIAIS:-30}
+      CONTROLADOR_INTERVALO_SEGUNDOS: ${CONTROLADOR_INTERVALO_SEGUNDOS:-10}
+      CONTROLADOR_SEED: ${CONTROLADOR_SEED:-}
+    volumes:
+      - controlador_data:/data
+      - ./sql/schema_sqlite.sql:/app/sql/schema_sqlite.sql:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - rede_semaforos
+    stop_grace_period: 20s
+    restart: on-failure:5
+
+networks:
+  rede_semaforos:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  controlador_data:

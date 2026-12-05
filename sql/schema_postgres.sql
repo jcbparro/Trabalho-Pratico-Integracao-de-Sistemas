@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS usuarios (
         LENGTH(TRIM(login)) > 0
         AND login = TRIM(login)
         AND POSITION(':' IN login) = 0
+        AND POSITION('/' IN login) = 0
+        AND login !~ '[[:cntrl:]]'
     ),
     senha_hash TEXT NOT NULL CHECK (LENGTH(TRIM(senha_hash)) > 0),
     perfil TEXT NOT NULL CHECK (

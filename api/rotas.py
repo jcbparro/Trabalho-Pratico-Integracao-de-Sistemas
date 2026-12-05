@@ -382,6 +382,12 @@ def buscar_leitura(id_leitura):
 @auth.login_required(role=["admin", "controlador"])
 def criar_leitura():
     dados = request.get_json(silent=True)
+    if (
+        auth.current_user().perfil == "controlador"
+        and isinstance(dados, dict)
+        and dados.get("id_leitura") is not None
+    ):
+        return {"erro": "Acesso proibido"}, 403
     sensor = _NAO_BUSCADO
     if isinstance(dados, dict) and eh_id_valido(dados.get("id_sensor")):
         sensor = SensorDAO().buscar(dados["id_sensor"])

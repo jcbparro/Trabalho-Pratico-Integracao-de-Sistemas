@@ -305,6 +305,8 @@ class Usuario:
         login_limpo = _validar_texto_nao_vazio(login, "login")
         if ":" in login_limpo:
             raise ValueError("login não pode conter ':'")
+        if "/" in login_limpo or any(ord(c) < 32 or ord(c) == 127 for c in login_limpo):
+            raise ValueError("login contém caractere inválido")
         self._login = login_limpo
         self._senha_hash = _validar_texto_nao_vazio(senha_hash, "senha_hash")
         self._perfil = perfil
