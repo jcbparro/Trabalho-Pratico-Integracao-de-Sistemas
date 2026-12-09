@@ -19,15 +19,21 @@ def test_sem_artefatos_proibidos_e_regras_gitignore():
         if any(parte in IGNORAR_DIRS for parte in caminho.parts):
             continue
         if caminho.is_file():
-            if caminho.name == ".env" and any(p in subpastas_codigo for p in caminho.relative_to(REPO_ROOT).parts):
+            em_codigo = any(p in subpastas_codigo for p in caminho.relative_to(REPO_ROOT).parts)
+            eh_env_oculto = caminho.name == ".env" or caminho.name.startswith((".env.", ".env_"))
+            if em_codigo and eh_env_oculto and not caminho.name.endswith("-example"):
                 raise AssertionError(f"Arquivo .env não deve existir dentro de código: {caminho}")
-            assert not caminho.name.endswith(sufixos_proibidos), f"Artefato proibido encontrado: {caminho}"
+            eh_env_db_raiz = caminho.parent == REPO_ROOT and caminho.name == ".env.db"
+            if not eh_env_db_raiz:
+                assert not caminho.name.endswith(sufixos_proibidos), f"Artefato proibido encontrado: {caminho}"
 
-    gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    gitignore_linhas = set((REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
     for regra in (
         ".env",
         ".env.*",
-        "!.env-example",
+        ".env_*",
+        "!.env.*-example",
+        "!.env_*-example",
         "*.db",
         "*.sqlite",
         "*.sqlite3",
@@ -36,26 +42,89 @@ def test_sem_artefatos_proibidos_e_regras_gitignore():
         "pgdata/",
         "controlador/dados/",
     ):
-        assert regra in gitignore
+        assert regra in gitignore_linhas
+    assert "!.env-example" not in gitignore_linhas
 
 
-def test_bijecao_env_example_e_docker_compose():
-    vars_env = []
-    for linha in (REPO_ROOT / ".env-example").read_text(encoding="utf-8").splitlines():
+def _ler_chaves_env_example(caminho):
+    chaves = []
+    for linha in caminho.read_text(encoding="utf-8").splitlines():
         limpa = linha.strip()
         if not limpa or limpa.startswith("#"):
             continue
-        assert "=" in limpa
+        assert "=" in limpa, f"Linha inválida em {caminho.name}: {linha}"
         chave, valor = limpa.split("=", 1)
-        assert valor == "", f"Variável {chave} em .env-example deve ficar em branco"
-        vars_env.append(chave)
+        assert valor == "", f"Variável {chave} em {caminho.name} deve ficar em branco"
+        chaves.append(chave)
+    assert len(chaves) == len(set(chaves)), f"Chave duplicada em {caminho.name}"
+    return chaves
+
+
+def test_env_examples_separados_e_docker_compose():
+    assert not (REPO_ROOT / ".env-example").exists(), "Remova o .env-example legado"
+
+    esperado = {
+        ".env.db-example": [
+            "POSTGRES_DB",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+        ],
+        ".env.api-example": [
+            "POSTGRES_HOST",
+            "POSTGRES_PORT",
+            "POSTGRES_DB",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "API_KEY",
+            "API_PORT",
+            "FLASK_DEBUG",
+            "ADMIN_USER",
+            "ADMIN_PASSWORD",
+            "OPERADOR_USER",
+            "OPERADOR_PASSWORD",
+            "PROVISIONADOR_USER",
+            "PROVISIONADOR_PASSWORD",
+        ],
+        ".env.controlador-example": [
+            "API_URL",
+            "API_KEY",
+            "SQLITE_PATH",
+            "PROVISIONADOR_USER",
+            "PROVISIONADOR_PASSWORD",
+            "CONTROLADOR_PASSWORD",
+            "CONTROLADOR_N_CRUZAMENTOS",
+            "CONTROLADOR_LEITURAS_INICIAIS",
+            "CONTROLADOR_INTERVALO_SEGUNDOS",
+            "CONTROLADOR_SEED",
+        ],
+    }
+
+    for nome_arquivo, chaves_esperadas in esperado.items():
+        chaves = _ler_chaves_env_example(REPO_ROOT / nome_arquivo)
+        assert chaves == chaves_esperadas
+
+    for chave in esperado[".env.controlador-example"]:
+        assert not chave.startswith(("POSTGRES_", "ADMIN_", "OPERADOR_"))
 
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    bloco_db = compose.split("  db:\n", 1)[1].split("  api:\n", 1)[0]
+    bloco_api = compose.split("  api:\n", 1)[1].split("  controlador:\n", 1)[0]
+    bloco_ctrl = compose.split("  controlador:\n", 1)[1].split("\nnetworks:", 1)[0]
+
+    for bloco, env_esperado, outros_envs in (
+        (bloco_db, ".env.db", (".env.api", ".env.controlador")),
+        (bloco_api, ".env.api", (".env.db", ".env.controlador")),
+        (bloco_ctrl, ".env.controlador", (".env.db", ".env.api")),
+    ):
+        assert "env_file:" in bloco
+        assert "environment:" not in bloco
+        assert f"- {env_esperado}" in bloco
+        for outro in outros_envs:
+            assert outro not in bloco
+
     compose_sem_escape = compose.replace("$$", "")
     vars_compose = set(re.findall(r"\$\{([A-Z0-9_]+)(?::[?-][^}]*)?\}", compose_sem_escape))
-
-    assert len(vars_env) == 21
-    assert set(vars_env) == vars_compose
+    assert vars_compose == {"API_PORT"}
 
 
 def test_isolamento_servicos_docker_compose_e_dockerignores():
@@ -70,16 +139,18 @@ def test_isolamento_servicos_docker_compose_e_dockerignores():
         assert prefixo not in bloco_ctrl
 
     for servico in ("api", "controlador"):
-        dockerignore = (REPO_ROOT / servico / ".dockerignore").read_text(encoding="utf-8")
-        for regra in (".env", "*.db*", "*.sqlite*"):
-            assert regra in dockerignore
+        dockerignore_linhas = set((REPO_ROOT / servico / ".dockerignore").read_text(encoding="utf-8").splitlines())
+        for regra in (".env", ".env.*", ".env_*", "*.db*", "*.sqlite*"):
+            assert regra in dockerignore_linhas
 
 
 def test_finais_de_linha_lf_estrito():
     alvos = [
         REPO_ROOT / "run.sh",
         REPO_ROOT / "api" / "entrypoint.sh",
+        REPO_ROOT / "docker-compose.yml",
         REPO_ROOT / "README.md",
+        *sorted(REPO_ROOT.glob(".env.*-example")),
         *sorted((REPO_ROOT / "tests").glob("*.py")),
     ]
     for caminho in alvos:

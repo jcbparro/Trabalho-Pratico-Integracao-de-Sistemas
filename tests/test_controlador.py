@@ -176,18 +176,47 @@ def test_cliente_httpie_comando_parsing_e_sanitizacao(monkeypatch):
 
 def test_carregar_configuracao_controlador(monkeypatch):
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
-    for var in ("API_URL", "API_KEY", "SQLITE_PATH", "PROVISIONADOR_USER", "PROVISIONADOR_PASSWORD", "CONTROLADOR_PASSWORD"):
+    for var in (
+        "API_URL",
+        "API_KEY",
+        "SQLITE_PATH",
+        "PROVISIONADOR_USER",
+        "PROVISIONADOR_PASSWORD",
+        "CONTROLADOR_PASSWORD",
+        "CONTROLADOR_N_CRUZAMENTOS",
+        "CONTROLADOR_LEITURAS_INICIAIS",
+        "CONTROLADOR_INTERVALO_SEGUNDOS",
+        "CONTROLADOR_SEED",
+    ):
         monkeypatch.delenv(var, raising=False)
 
+    with pytest.raises(RuntimeError, match="PROVISIONADOR_USER"):
+        ctrl_main.carregar_configuracao()
+
+    monkeypatch.setenv("PROVISIONADOR_USER", "prov")
+    monkeypatch.setenv("PROVISIONADOR_PASSWORD", "p_pass")
+    monkeypatch.setenv("CONTROLADOR_PASSWORD", "c_pass")
+    with pytest.raises(RuntimeError, match="API_KEY"):
+        ctrl_main.carregar_configuracao()
+
+    monkeypatch.setenv("API_KEY", "chave-local")
+    cfg_padrao = ctrl_main.carregar_configuracao()
+    assert cfg_padrao.api_url == "http://api:5000"
+    assert cfg_padrao.sqlite_path == "/data/controlador.db"
+
+    monkeypatch.setenv("API_URL", "   ")
+    monkeypatch.setenv("SQLITE_PATH", "")
+    cfg_vazio = ctrl_main.carregar_configuracao()
+    assert cfg_vazio.api_url == "http://api:5000"
+    assert cfg_vazio.sqlite_path == "/data/controlador.db"
+
+    monkeypatch.setenv("API_URL", "ftp://api:5000")
     with pytest.raises(RuntimeError, match="API_URL"):
         ctrl_main.carregar_configuracao()
 
     monkeypatch.setenv("API_URL", "http://127.0.0.1:5000/")
-    monkeypatch.setenv("API_KEY", "chave-local")
     monkeypatch.setenv("SQLITE_PATH", "/tmp/ctrl.db")
     monkeypatch.setenv("PROVISIONADOR_USER", "prov:invalido")
-    monkeypatch.setenv("PROVISIONADOR_PASSWORD", "p_pass")
-    monkeypatch.setenv("CONTROLADOR_PASSWORD", "c_pass")
     with pytest.raises(RuntimeError, match="PROVISIONADOR_USER"):
         ctrl_main.carregar_configuracao()
 
@@ -196,6 +225,7 @@ def test_carregar_configuracao_controlador(monkeypatch):
     monkeypatch.setenv("CONTROLADOR_SEED", "7")
     cfg = ctrl_main.carregar_configuracao()
     assert cfg.api_url == "http://127.0.0.1:5000"
+    assert cfg.sqlite_path == "/tmp/ctrl.db"
     assert cfg.intervalo_segundos == 0.0
     assert cfg.seed == 7
 
@@ -229,13 +259,17 @@ class _ClienteFalso:
 
     def enviar_leitura(self, leitura, login_controlador, senha_controlador):
         self.chamadas_leitura += 1
-        if self.modo == "falha_503":
-            return RespostaHTTP(503, {"erro": "indisponivel"}, "indisponivel")
+        if self.modo.startswith("falha_"):
+            status = int(self.modo.split("_", 1)[1])
+            return RespostaHTTP(status, {"erro": "falha"}, "falha")
         self._seq_id += 1
         return RespostaHTTP(201, {"id_leitura": self._seq_id}, None)
 
 
 def test_orquestracao_store_and_forward_lote_e_continuo(tmp_path):
+    assert all(ctrl_main._erro_fatal_lote(st) for st in (None, 500, 503, 401, 403))
+    assert not any(ctrl_main._erro_fatal_lote(st) for st in (400, 404, 409))
+
     db_path = tmp_path / "orq.db"
     cfg_lote = ctrl_main.ConfiguracaoControlador(
         api_url="http://api:5000",
@@ -250,10 +284,11 @@ def test_orquestracao_store_and_forward_lote_e_continuo(tmp_path):
         seed=5,
     )
 
-    # 1a execução falha com 503 na primeira leitura e interrompe rápido preservando pendências
-    cliente_503 = _ClienteFalso(modo="falha_503")
-    assert ctrl_main.executar(config=cfg_lote, cliente=cliente_503, instalar_sinais=False) == 1
-    assert cliente_503.chamadas_leitura == 1
+    # Falhas fatais (503, 401 e 403) interrompem rápido preservando pendências
+    for modo_falha in ("falha_503", "falha_401", "falha_403"):
+        cliente_falha = _ClienteFalso(modo=modo_falha)
+        assert ctrl_main.executar(config=cfg_lote, cliente=cliente_falha, instalar_sinais=False) == 1
+        assert cliente_falha.chamadas_leitura == 1
 
     with BancoLocal(db_path) as banco:
         resumo = banco.resumo()

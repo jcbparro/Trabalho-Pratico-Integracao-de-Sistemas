@@ -60,15 +60,33 @@ def test_bootstrap_idempotente_e_validacao_config(db_memoria, monkeypatch):
     with pytest.raises(RuntimeError, match="PROVISIONADOR_PASSWORD"):
         bootstrap_api.garantir_usuarios_iniciais()
 
-    monkeypatch.delenv("POSTGRES_HOST", raising=False)
-    monkeypatch.delenv("POSTGRES_DB", raising=False)
-    with pytest.raises(RuntimeError, match="POSTGRES_HOST"):
+    for var in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(RuntimeError) as exc_info:
         banco_api._ler_config_postgres()
+    assert "POSTGRES_DB" in str(exc_info.value)
+    assert "POSTGRES_HOST" not in str(exc_info.value)
 
-    monkeypatch.setenv("POSTGRES_HOST", "db")
     monkeypatch.setenv("POSTGRES_DB", "semaforos")
     monkeypatch.setenv("POSTGRES_USER", "usr")
     monkeypatch.setenv("POSTGRES_PASSWORD", "pwd")
+    cfg_padrao = banco_api._ler_config_postgres()
+    assert cfg_padrao["host"] == "db"
+    assert cfg_padrao["port"] == 5432
+
+    monkeypatch.setenv("POSTGRES_HOST", "   ")
+    monkeypatch.setenv("POSTGRES_PORT", "")
+    cfg_vazio = banco_api._ler_config_postgres()
+    assert cfg_vazio["host"] == "db"
+    assert cfg_vazio["port"] == 5432
+
+    monkeypatch.setenv("POSTGRES_HOST", "127.0.0.1")
+    monkeypatch.setenv("POSTGRES_PORT", "5433")
+    cfg_custom = banco_api._ler_config_postgres()
+    assert cfg_custom["host"] == "127.0.0.1"
+    assert cfg_custom["port"] == 5433
+
+    monkeypatch.setenv("POSTGRES_HOST", "db")
     monkeypatch.setenv("POSTGRES_PORT", "abc")
     with pytest.raises(RuntimeError, match="POSTGRES_PORT"):
         banco_api._ler_config_postgres()

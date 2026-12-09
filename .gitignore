@@ -1,7 +1,9 @@
 # Variáveis de ambiente e credenciais
 .env
 .env.*
-!.env-example
+.env_*
+!.env.*-example
+!.env_*-example
 
 # Bancos de dados locais e arquivos temporários SQLite
 *.db

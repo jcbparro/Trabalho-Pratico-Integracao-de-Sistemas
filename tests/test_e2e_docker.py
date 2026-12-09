@@ -21,7 +21,11 @@ pytestmark = pytest.mark.skipif(
 
 
 def _carregar_env_e2e():
-    arquivo_env = dotenv_values(REPO_ROOT / ".env")
+    arquivo_env = {}
+    for nome_env in (".env.db", ".env.api", ".env.controlador"):
+        for chave, valor in dotenv_values(REPO_ROOT / nome_env).items():
+            if valor is not None and valor.strip():
+                arquivo_env[chave] = valor
     env = {}
     for k in (
         "API_PORT",
@@ -49,7 +53,7 @@ def _carregar_env_e2e():
         "PROVISIONADOR_PASSWORD",
         "CONTROLADOR_PASSWORD",
     ):
-        assert env[obrigatoria], f"Defina {obrigatoria} no .env ou ambiente para RUN_E2E=1."
+        assert env[obrigatoria], f"Defina {obrigatoria} nos arquivos .env.* ou ambiente para RUN_E2E=1."
     return env
 
 

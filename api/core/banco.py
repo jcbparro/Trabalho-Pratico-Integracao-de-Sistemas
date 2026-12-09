@@ -20,13 +20,14 @@ _conexao_ctx = ContextVar("conexao_postgres_ctx", default=None)
 
 
 def _ler_config_postgres():
-    obrigatorias = ("POSTGRES_HOST", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD")
+    obrigatorias = ("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD")
     valores = {chave: os.environ.get(chave, "").strip() for chave in obrigatorias}
     faltantes = [chave for chave, valor in valores.items() if not valor]
     if faltantes:
-        raise RuntimeError(f"Defina as variáveis de banco no .env: {', '.join(faltantes)}")
+        raise RuntimeError(f"Defina as variáveis de banco no .env.api: {', '.join(faltantes)}")
 
-    porta_texto = os.environ.get("POSTGRES_PORT", "5432").strip() or "5432"
+    host = os.environ.get("POSTGRES_HOST", "").strip() or "db"
+    porta_texto = os.environ.get("POSTGRES_PORT", "").strip() or "5432"
     try:
         porta = int(porta_texto)
     except ValueError as erro:
@@ -35,7 +36,7 @@ def _ler_config_postgres():
         raise RuntimeError("POSTGRES_PORT deve estar entre 1 e 65535.")
 
     return {
-        "host": valores["POSTGRES_HOST"],
+        "host": host,
         "port": porta,
         "dbname": valores["POSTGRES_DB"],
         "user": valores["POSTGRES_USER"],
@@ -161,7 +162,7 @@ def definir_provedor_teste(provedor):
 
 
 if __name__ == "__main__":
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env.api", override=False)
     with sessao_banco() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT version()")

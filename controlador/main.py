@@ -45,7 +45,14 @@ def _ler_obrigatoria(nome, preservar_espacos=False):
     bruto = os.environ.get(nome, "")
     valor = bruto if preservar_espacos else bruto.strip()
     if not valor.strip():
-        raise RuntimeError(f"Defina {nome} no arquivo .env.")
+        raise RuntimeError(f"Defina {nome} no arquivo .env.controlador.")
+    if "\x00" in valor:
+        raise RuntimeError(f"{nome} contém caractere inválido.")
+    return valor
+
+
+def _ler_opcional(nome, padrao):
+    valor = os.environ.get(nome, "").strip() or padrao
     if "\x00" in valor:
         raise RuntimeError(f"{nome} contém caractere inválido.")
     return valor
@@ -80,7 +87,7 @@ def _ler_float_nao_negativo(nome, padrao):
 
 
 def carregar_configuracao():
-    api_url = _ler_obrigatoria("API_URL").rstrip("/")
+    api_url = _ler_opcional("API_URL", "http://api:5000").rstrip("/")
     if not api_url.startswith(("http://", "https://")):
         raise RuntimeError("API_URL deve iniciar com http:// ou https://.")
 
@@ -99,7 +106,7 @@ def carregar_configuracao():
     return ConfiguracaoControlador(
         api_url=api_url,
         api_key=_ler_obrigatoria("API_KEY"),
-        sqlite_path=_ler_obrigatoria("SQLITE_PATH"),
+        sqlite_path=_ler_opcional("SQLITE_PATH", "/data/controlador.db"),
         provisionador_user=provisionador_user,
         provisionador_password=_ler_obrigatoria("PROVISIONADOR_PASSWORD", preservar_espacos=True),
         controlador_password=_ler_obrigatoria("CONTROLADOR_PASSWORD", preservar_espacos=True),
@@ -256,7 +263,7 @@ def drenar_leituras_pendentes(banco, cliente, config, evento_parada=None):
 
 def executar(config=None, cliente=None, evento_parada=None, instalar_sinais=True):
     if config is None:
-        load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+        load_dotenv(Path(__file__).resolve().parents[1] / ".env.controlador", override=False)
         config = carregar_configuracao()
 
     cliente_api = cliente or ClienteHTTPie(config.api_url, config.api_key)
