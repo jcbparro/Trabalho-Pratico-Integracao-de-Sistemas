@@ -144,12 +144,20 @@ def test_isolamento_servicos_docker_compose_e_dockerignores():
             assert regra in dockerignore_linhas
 
 
+def _arquivos_docs():
+    docs_dir = REPO_ROOT / "docs"
+    arquivos = sorted(docs_dir.rglob("*.md")) if docs_dir.is_dir() else []
+    assert arquivos, "Documentação em docs/ não encontrada"
+    return arquivos
+
+
 def test_finais_de_linha_lf_estrito():
     alvos = [
         REPO_ROOT / "run.sh",
         REPO_ROOT / "api" / "entrypoint.sh",
         REPO_ROOT / "docker-compose.yml",
         REPO_ROOT / "README.md",
+        *_arquivos_docs(),
         *sorted(REPO_ROOT.glob(".env.*-example")),
         *sorted((REPO_ROOT / "sql").glob("*.sql")),
         *sorted(_arquivos_python()),
@@ -168,6 +176,8 @@ def test_estilo_e_ausencia_credenciais_hardcoded():
             assert not padrao_decorativo.search(texto), f"Bloco decorativo encontrado em {caminho}"
             assert not padrao_senha_demo.search(texto), f"Senha hardcoded encontrada em {caminho}"
 
-    readme_texto = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert not re.search(r"={4,}", readme_texto), "Bloco decorativo encontrado em README.md"
-    assert not re.search(r"""(?:["'`]|:\s*)1234(?:\b|["'`])""", readme_texto), "Senha hardcoded encontrada em README.md"
+    padrao_md_1234 = re.compile(r"""(?:["'`]|:\s*)1234(?:\b|["'`])""")
+    for caminho_md in (REPO_ROOT / "README.md", *_arquivos_docs()):
+        texto_md = caminho_md.read_text(encoding="utf-8")
+        assert not re.search(r"={4,}", texto_md), f"Bloco decorativo encontrado em {caminho_md}"
+        assert not padrao_md_1234.search(texto_md), f"Senha hardcoded encontrada em {caminho_md}"
