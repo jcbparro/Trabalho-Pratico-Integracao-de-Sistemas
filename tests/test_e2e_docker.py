@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from controlador.cliente_httpie import ClienteHTTPie
 from tests.conftest import API_KEY_TESTE
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+PADRAO_TIMESTAMP_STR = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_E2E") != "1",
@@ -37,12 +39,16 @@ def _carregar_env_e2e():
         "PROVISIONADOR_USER",
         "PROVISIONADOR_PASSWORD",
         "CONTROLADOR_PASSWORD",
+        "CONTROLADOR_N_CRUZAMENTOS",
+        "CONTROLADOR_LEITURAS_INICIAIS",
     ):
         val_env = os.environ.get(k)
         if k == "API_KEY" and val_env == API_KEY_TESTE:
             val_env = None
         env[k] = (val_env or arquivo_env.get(k) or "").strip()
     env["API_PORT"] = env["API_PORT"] or "5000"
+    env["CONTROLADOR_N_CRUZAMENTOS"] = int(env["CONTROLADOR_N_CRUZAMENTOS"] or "5")
+    env["CONTROLADOR_LEITURAS_INICIAIS"] = int(env["CONTROLADOR_LEITURAS_INICIAIS"] or "30")
     for obrigatoria in (
         "API_KEY",
         "ADMIN_USER",
@@ -89,13 +95,25 @@ def e2e_env():
     base_url = f"http://127.0.0.1:{env['API_PORT']}"
     adm = (env["ADMIN_USER"], env["ADMIN_PASSWORD"])
 
-    # Aguarda API saudável e sincronização inicial do controlador no Postgres
-    for _ in range(30):
+    # Aguarda API saudável e sincronização inicial completa do controlador no Postgres
+    n_cruz = env["CONTROLADOR_N_CRUZAMENTOS"]
+    n_leit = env["CONTROLADOR_LEITURAS_INICIAIS"]
+    for _ in range(60):
         try:
             status, _ = _requisitar_json(base_url, "GET", "/health")
             if status == 200:
+                st_c, dados_c = _requisitar_json(base_url, "GET", "/cruzamentos", api_key=env["API_KEY"], auth=adm)
+                st_s, dados_s = _requisitar_json(base_url, "GET", "/sensores", api_key=env["API_KEY"], auth=adm)
                 st_res, dados_res = _requisitar_json(base_url, "GET", "/relatorios/resumo-medicoes", api_key=env["API_KEY"], auth=adm)
-                if st_res == 200 and isinstance(dados_res, list) and len(dados_res) >= 3:
+                cruz_ok = st_c == 200 and isinstance(dados_c, list) and len(dados_c) >= n_cruz
+                sens_ok = st_s == 200 and isinstance(dados_s, list) and len(dados_s) >= n_cruz * 3
+                leit_ok = (
+                    st_res == 200
+                    and isinstance(dados_res, list)
+                    and len(dados_res) >= 3
+                    and sum(item["quantidade_leituras"] for item in dados_res) >= n_leit
+                )
+                if cruz_ok and sens_ok and leit_ok:
                     break
         except (urllib.error.URLError, OSError):
             pass
@@ -215,6 +233,97 @@ def test_e2e_relatorios_join_postgres(e2e_env):
 
     _, media_v = _requisitar_json(base_url, "GET", "/relatorios/media-veiculos", api_key=key, auth=opr)
     assert isinstance(media_v[0]["media_veiculos"], (int, float))
+
+    for rota_ts in (
+        "/leituras",
+        "/leituras/top-temperaturas",
+        "/leituras/alertas?valor_minimo=75",
+        "/leituras/alto-fluxo?valor_minimo=30",
+        "/leituras/recentes?id_cruzamento=1",
+    ):
+        st_ts, dados_ts = _requisitar_json(base_url, "GET", rota_ts, api_key=key, auth=opr)
+        assert st_ts == 200
+        assert all(PADRAO_TIMESTAMP_STR.fullmatch(item["timestamp"]) for item in dados_ts)
+
+
+def test_e2e_integridade_3nf_e_timestamp(e2e_env):
+    base_url = e2e_env["BASE_URL"]
+    key = e2e_env["API_KEY"]
+    adm = (e2e_env["ADMIN_USER"], e2e_env["ADMIN_PASSWORD"])
+
+    st_put, _ = _requisitar_json(
+        base_url,
+        "PUT",
+        "/sensores/1",
+        api_key=key,
+        auth=adm,
+        payload={"id_cruzamento": 1, "tipo_sensor": "Sensor_Temperatura", "estado_operacao": "Ativo"},
+    )
+    assert st_put == 409
+
+    st_ts_bad, _ = _requisitar_json(
+        base_url,
+        "POST",
+        "/leituras",
+        api_key=key,
+        auth=adm,
+        payload={
+            "id_sensor": 1,
+            "tipo_medicao": "Fluxo_Veiculos",
+            "valor": 10.0,
+            "timestamp": "2026-02-31 99:99:99",
+        },
+    )
+    assert st_ts_bad == 400
+
+    id_criada = None
+    ids_extremos = []
+    try:
+        st_post, dados_post = _requisitar_json(
+            base_url,
+            "POST",
+            "/leituras",
+            api_key=key,
+            auth=adm,
+            payload={
+                "id_sensor": 1,
+                "tipo_medicao": "Fluxo_Veiculos",
+                "valor": 18.5,
+                "timestamp": "2026-12-01 15:30:00",
+            },
+        )
+        assert st_post == 201
+        assert dados_post["timestamp"] == "2026-12-01 15:30:00"
+        id_criada = dados_post["id_leitura"]
+
+        st_get, dados_get = _requisitar_json(base_url, "GET", f"/leituras/{id_criada}", api_key=key, auth=adm)
+        assert st_get == 200
+        assert dados_get["timestamp"] == "2026-12-01 15:30:00"
+        assert PADRAO_TIMESTAMP_STR.fullmatch(dados_get["timestamp"])
+
+        # Verifica resistencia a overflow 22003 no AVG(l.valor::numeric) no Postgres real
+        for ts_ext in ("2026-12-01 15:31:00", "2026-12-01 15:32:00"):
+            st_e, dados_e = _requisitar_json(
+                base_url,
+                "POST",
+                "/leituras",
+                api_key=key,
+                auth=adm,
+                payload={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 1e308, "timestamp": ts_ext},
+            )
+            assert st_e == 201
+            ids_extremos.append(dados_e["id_leitura"])
+        st_res_ext, _ = _requisitar_json(base_url, "GET", "/relatorios/resumo-medicoes", api_key=key, auth=adm)
+        assert st_res_ext == 200
+
+        # Escape de curinga ILIKE no Postgres real
+        st_pct, dados_pct = _requisitar_json(base_url, "GET", "/cruzamentos?localizacao=%25", api_key=key, auth=adm)
+        assert st_pct == 200 and dados_pct == []
+    finally:
+        if id_criada is not None:
+            _requisitar_json(base_url, "DELETE", f"/leituras/{id_criada}", api_key=key, auth=adm)
+        for id_ext in ids_extremos:
+            _requisitar_json(base_url, "DELETE", f"/leituras/{id_ext}", api_key=key, auth=adm)
 
 
 def test_e2e_cliente_httpie_real_utf8(e2e_env):

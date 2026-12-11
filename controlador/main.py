@@ -92,8 +92,21 @@ def carregar_configuracao():
         raise RuntimeError("API_URL deve iniciar com http:// ou https://.")
 
     provisionador_user = _ler_obrigatoria("PROVISIONADOR_USER")
-    if ":" in provisionador_user:
-        raise RuntimeError("PROVISIONADOR_USER não pode conter ':'.")
+    if ":" in provisionador_user or "/" in provisionador_user or any(ord(c) < 32 or ord(c) == 127 for c in provisionador_user):
+        raise RuntimeError("PROVISIONADOR_USER contém caractere inválido.")
+
+    api_key = _ler_obrigatoria("API_KEY")
+    if any(ord(c) < 32 or ord(c) == 127 for c in api_key):
+        raise RuntimeError("API_KEY contém caractere inválido.")
+
+    provisionador_password = _ler_obrigatoria("PROVISIONADOR_PASSWORD", preservar_espacos=True)
+    controlador_password = _ler_obrigatoria("CONTROLADOR_PASSWORD", preservar_espacos=True)
+    for nome_var, valor_var in (
+        ("PROVISIONADOR_PASSWORD", provisionador_password),
+        ("CONTROLADOR_PASSWORD", controlador_password),
+    ):
+        if any(ch in valor_var for ch in ("\r", "\n", "\x00")):
+            raise RuntimeError(f"{nome_var} contém caractere inválido.")
 
     seed_texto = os.environ.get("CONTROLADOR_SEED", "").strip()
     seed = None
@@ -105,11 +118,11 @@ def carregar_configuracao():
 
     return ConfiguracaoControlador(
         api_url=api_url,
-        api_key=_ler_obrigatoria("API_KEY"),
+        api_key=api_key,
         sqlite_path=_ler_opcional("SQLITE_PATH", "/data/controlador.db"),
         provisionador_user=provisionador_user,
-        provisionador_password=_ler_obrigatoria("PROVISIONADOR_PASSWORD", preservar_espacos=True),
-        controlador_password=_ler_obrigatoria("CONTROLADOR_PASSWORD", preservar_espacos=True),
+        provisionador_password=provisionador_password,
+        controlador_password=controlador_password,
         n_cruzamentos=_ler_inteiro("CONTROLADOR_N_CRUZAMENTOS", padrao=5, minimo=1, maximo=715_827_882),
         leituras_iniciais=_ler_inteiro("CONTROLADOR_LEITURAS_INICIAIS", padrao=30, minimo=0),
         intervalo_segundos=_ler_float_nao_negativo("CONTROLADOR_INTERVALO_SEGUNDOS", padrao=10.0),
@@ -328,7 +341,6 @@ def executar(config=None, cliente=None, evento_parada=None, instalar_sinais=True
                     nova = gerador.gerar_leitura_atual(sensor)
                     banco.inserir_leitura(
                         nova["id_sensor"],
-                        nova["tipo_medicao"],
                         nova["valor"],
                         nova["timestamp"],
                     )

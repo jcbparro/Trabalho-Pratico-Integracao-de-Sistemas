@@ -5,6 +5,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import psycopg2
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,59 @@ os.environ.setdefault("API_KEY", API_KEY_TESTE)
 SCHEMA_SQLITE_API = """
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS tipos_medicao (
+    id_tipo_medicao INTEGER PRIMARY KEY CHECK (id_tipo_medicao > 0),
+    nome TEXT NOT NULL UNIQUE CHECK (LENGTH(TRIM(nome)) > 0),
+    unidade TEXT NOT NULL CHECK (LENGTH(TRIM(unidade)) > 0),
+    limiar_alerta REAL NOT NULL CHECK (
+        TYPEOF(limiar_alerta) IN ('integer', 'real')
+        AND limiar_alerta = limiar_alerta
+        AND ABS(limiar_alerta) < 1e309
+    ),
+    permite_negativo INTEGER NOT NULL CHECK (permite_negativo IN (0, 1))
+);
+
+INSERT OR IGNORE INTO tipos_medicao (id_tipo_medicao, nome, unidade, limiar_alerta, permite_negativo) VALUES
+    (1, 'Temperatura', '°C', 75.0, 1),
+    (2, 'Fluxo_Veiculos', 'veiculos', 50.0, 0),
+    (3, 'Fluxo_Pedestres', 'pedestres', 30.0, 0);
+
+CREATE TABLE IF NOT EXISTS tipos_sensores (
+    id_tipo_sensor INTEGER PRIMARY KEY CHECK (id_tipo_sensor > 0),
+    nome TEXT NOT NULL UNIQUE CHECK (LENGTH(TRIM(nome)) > 0),
+    id_tipo_medicao INTEGER NOT NULL,
+    FOREIGN KEY (id_tipo_medicao) REFERENCES tipos_medicao(id_tipo_medicao)
+        ON DELETE RESTRICT
+);
+
+INSERT OR IGNORE INTO tipos_sensores (id_tipo_sensor, nome, id_tipo_medicao) VALUES
+    (1, 'Camera_Veiculos', 2),
+    (2, 'Camera_Pedestres', 3),
+    (3, 'Sensor_Temperatura', 1);
+
+CREATE TABLE IF NOT EXISTS estados_operacao (
+    id_estado_operacao INTEGER PRIMARY KEY CHECK (id_estado_operacao > 0),
+    nome TEXT NOT NULL UNIQUE CHECK (LENGTH(TRIM(nome)) > 0),
+    operante INTEGER NOT NULL CHECK (operante IN (0, 1))
+);
+
+INSERT OR IGNORE INTO estados_operacao (id_estado_operacao, nome, operante) VALUES
+    (1, 'Ativo', 1),
+    (2, 'Manutencao', 0),
+    (3, 'Falha', 0);
+
+CREATE TABLE IF NOT EXISTS perfis_usuario (
+    id_perfil INTEGER PRIMARY KEY CHECK (id_perfil > 0),
+    nome TEXT NOT NULL UNIQUE CHECK (LENGTH(TRIM(nome)) > 0),
+    exige_cruzamento INTEGER NOT NULL CHECK (exige_cruzamento IN (0, 1))
+);
+
+INSERT OR IGNORE INTO perfis_usuario (id_perfil, nome, exige_cruzamento) VALUES
+    (1, 'admin', 0),
+    (2, 'operador', 0),
+    (3, 'provisionador', 0),
+    (4, 'controlador', 1);
+
 CREATE TABLE IF NOT EXISTS cruzamentos (
     id_cruzamento INTEGER PRIMARY KEY CHECK (id_cruzamento > 0),
     via_principal TEXT NOT NULL CHECK (LENGTH(TRIM(via_principal)) > 0),
@@ -33,27 +87,29 @@ CREATE TABLE IF NOT EXISTS cruzamentos (
 CREATE TABLE IF NOT EXISTS sensores (
     id_sensor INTEGER PRIMARY KEY CHECK (id_sensor > 0),
     id_cruzamento INTEGER NOT NULL,
-    tipo_sensor TEXT NOT NULL CHECK (
-        tipo_sensor IN ('Camera_Veiculos', 'Camera_Pedestres', 'Sensor_Temperatura')
-    ),
-    estado_operacao TEXT NOT NULL CHECK (
-        estado_operacao IN ('Ativo', 'Manutencao', 'Falha')
-    ),
+    id_tipo_sensor INTEGER NOT NULL,
+    id_estado_operacao INTEGER NOT NULL,
     FOREIGN KEY (id_cruzamento) REFERENCES cruzamentos(id_cruzamento)
+        ON DELETE RESTRICT,
+    FOREIGN KEY (id_tipo_sensor) REFERENCES tipos_sensores(id_tipo_sensor)
+        ON DELETE RESTRICT,
+    FOREIGN KEY (id_estado_operacao) REFERENCES estados_operacao(id_estado_operacao)
         ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS leituras (
-    id_leitura INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_leitura INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id_leitura > 0),
     id_sensor INTEGER NOT NULL,
-    tipo_medicao TEXT NOT NULL CHECK (
-        tipo_medicao IN ('Temperatura', 'Fluxo_Veiculos', 'Fluxo_Pedestres')
+    valor REAL NOT NULL CHECK (
+        TYPEOF(valor) IN ('integer', 'real')
+        AND valor = valor
+        AND ABS(valor) < 1e309
     ),
-    valor REAL NOT NULL,
     timestamp TEXT NOT NULL CHECK (
         timestamp GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]'
+        AND datetime(timestamp) IS NOT NULL
+        AND datetime(timestamp) = timestamp
     ),
-    CHECK (tipo_medicao = 'Temperatura' OR valor >= 0),
     FOREIGN KEY (id_sensor) REFERENCES sensores(id_sensor)
         ON DELETE RESTRICT
 );
@@ -64,29 +120,144 @@ CREATE TABLE IF NOT EXISTS usuarios (
         AND login = TRIM(login)
         AND INSTR(login, ':') = 0
         AND INSTR(login, '/') = 0
+        AND NOT (login GLOB '*[' || char(1) || '-' || char(31) || char(127) || ']*')
+        AND INSTR(login, char(0)) = 0
     ),
     senha_hash TEXT NOT NULL CHECK (LENGTH(TRIM(senha_hash)) > 0),
-    perfil TEXT NOT NULL CHECK (
-        perfil IN ('admin', 'operador', 'provisionador', 'controlador')
-    ),
-    id_cruzamento INTEGER UNIQUE,
-    CHECK (
-        (perfil = 'controlador' AND id_cruzamento IS NOT NULL AND id_cruzamento > 0)
-        OR (perfil IN ('admin', 'operador', 'provisionador') AND id_cruzamento IS NULL)
-    ),
+    id_perfil INTEGER NOT NULL,
+    id_cruzamento INTEGER UNIQUE CHECK (id_cruzamento IS NULL OR id_cruzamento > 0),
+    FOREIGN KEY (id_perfil) REFERENCES perfis_usuario(id_perfil)
+        ON DELETE RESTRICT,
     FOREIGN KEY (id_cruzamento) REFERENCES cruzamentos(id_cruzamento)
         ON DELETE CASCADE
 );
+
+CREATE TRIGGER IF NOT EXISTS trg_validar_valor_leitura_insert
+BEFORE INSERT ON leituras
+FOR EACH ROW
+WHEN NEW.valor < 0
+    AND EXISTS (
+        SELECT 1
+        FROM sensores AS s
+        JOIN tipos_sensores AS ts
+            ON s.id_tipo_sensor = ts.id_tipo_sensor
+        JOIN tipos_medicao AS tm
+            ON ts.id_tipo_medicao = tm.id_tipo_medicao
+        WHERE s.id_sensor = NEW.id_sensor
+          AND tm.permite_negativo = 0
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Valor negativo não permitido para este tipo de medição');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_validar_valor_leitura_update
+BEFORE UPDATE OF id_sensor, valor ON leituras
+FOR EACH ROW
+WHEN NEW.valor < 0
+    AND EXISTS (
+        SELECT 1
+        FROM sensores AS s
+        JOIN tipos_sensores AS ts
+            ON s.id_tipo_sensor = ts.id_tipo_sensor
+        JOIN tipos_medicao AS tm
+            ON ts.id_tipo_medicao = tm.id_tipo_medicao
+        WHERE s.id_sensor = NEW.id_sensor
+          AND tm.permite_negativo = 0
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'Valor negativo não permitido para este tipo de medição');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_bloquear_mudanca_tipo_sensor_com_leituras
+BEFORE UPDATE OF id_tipo_sensor ON sensores
+FOR EACH ROW
+WHEN NEW.id_tipo_sensor IS NOT NULL
+    AND NEW.id_tipo_sensor <> OLD.id_tipo_sensor
+    AND EXISTS (SELECT 1 FROM tipos_sensores WHERE id_tipo_sensor = NEW.id_tipo_sensor)
+    AND EXISTS (SELECT 1 FROM leituras WHERE id_sensor = OLD.id_sensor)
+BEGIN
+    SELECT RAISE(ABORT, 'Não é possível alterar o tipo de sensor com leituras vinculadas');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_validar_usuario_perfil_cruzamento_insert
+BEFORE INSERT ON usuarios
+FOR EACH ROW
+WHEN EXISTS (
+    SELECT 1
+    FROM perfis_usuario AS p
+    WHERE p.id_perfil = NEW.id_perfil
+      AND (
+          (p.exige_cruzamento = 1 AND (NEW.id_cruzamento IS NULL OR NEW.id_cruzamento <= 0))
+          OR (p.exige_cruzamento = 0 AND NEW.id_cruzamento IS NOT NULL)
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'Relação entre perfil e id_cruzamento inválida');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_validar_usuario_perfil_cruzamento_update
+BEFORE UPDATE OF id_perfil, id_cruzamento ON usuarios
+FOR EACH ROW
+WHEN EXISTS (
+    SELECT 1
+    FROM perfis_usuario AS p
+    WHERE p.id_perfil = NEW.id_perfil
+      AND (
+          (p.exige_cruzamento = 1 AND (NEW.id_cruzamento IS NULL OR NEW.id_cruzamento <= 0))
+          OR (p.exige_cruzamento = 0 AND NEW.id_cruzamento IS NOT NULL)
+      )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'Relação entre perfil e id_cruzamento inválida');
+END;
 """
+
+
+class _FakeIntegrityError(psycopg2.IntegrityError):
+    def __init__(self, mensagem, pgcode=None):
+        super().__init__(mensagem)
+        self._pgcode = pgcode
+
+    @property
+    def pgcode(self):
+        return self._pgcode
+
+
+def _mapear_pgcode_sqlite(erro):
+    nome = getattr(erro, "sqlite_errorname", "") or ""
+    if nome in ("SQLITE_CONSTRAINT_PRIMARYKEY", "SQLITE_CONSTRAINT_UNIQUE"):
+        return "23505"
+    if nome == "SQLITE_CONSTRAINT_FOREIGNKEY":
+        return "23503"
+    if nome == "SQLITE_CONSTRAINT_NOTNULL":
+        return "23502"
+    if nome in ("SQLITE_CONSTRAINT_CHECK", "SQLITE_CONSTRAINT_TRIGGER"):
+        return "23514"
+    msg = str(erro)
+    if "UNIQUE" in msg or "PRIMARY KEY" in msg:
+        return "23505"
+    if "FOREIGN KEY" in msg:
+        return "23503"
+    if "NOT NULL" in msg:
+        return "23502"
+    return "23514"
 
 
 def _traduzir_sql_postgres_para_sqlite(sql):
     texto = sql.strip()
-    if texto.upper().startswith("SELECT SETVAL("):
+    upper = texto.upper()
+    if upper.startswith("SELECT SETVAL(") or upper.startswith("SELECT PG_ADVISORY_XACT_LOCK("):
         return "SELECT 1"
     texto = texto.replace("%s", "?")
     texto = re.sub(r"\bILIKE\b", "LIKE", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\bFOR\s+SHARE(?:\s+OF\s+\w+)?\b", "", texto, flags=re.IGNORECASE)
     texto = texto.replace("::numeric", "").replace("::double precision", "")
+    texto = re.sub(
+        r"TO_CHAR\(\s*([^,]+?)\s*,\s*'YYYY-MM-DD HH24:MI:SS'\s*\)",
+        r"\1",
+        texto,
+        flags=re.IGNORECASE,
+    )
     return texto
 
 
@@ -106,18 +277,16 @@ class FakeCursor:
         return self._cursor.rowcount
 
     def execute(self, sql, params=None):
-        import psycopg2
-
         query = _traduzir_sql_postgres_para_sqlite(sql)
         try:
-            if query == "SELECT 1" and "setval" in sql.lower():
+            if query == "SELECT 1" and ("setval" in sql.lower() or "pg_advisory_xact_lock" in sql.lower()):
                 self._cursor.execute(query)
             elif params is None:
                 self._cursor.execute(query)
             else:
                 self._cursor.execute(query, params)
         except sqlite3.IntegrityError as erro:
-            raise psycopg2.IntegrityError(str(erro)) from erro
+            raise _FakeIntegrityError(str(erro), pgcode=_mapear_pgcode_sqlite(erro)) from erro
 
     def fetchone(self):
         row = self._cursor.fetchone()
@@ -224,8 +393,9 @@ def cenario_populado(client):
         for sensor in (s1, s2, s3, s4, s5):
             SensorDAO().inserir(sensor)
 
-        UsuarioDAO().inserir(Usuario("controlador_1", generate_password_hash("ctrl_pass_tst"), "controlador", 1))
-        UsuarioDAO().inserir(Usuario("controlador_2", generate_password_hash("ctrl_pass_tst"), "controlador", 2))
+        from core.definitions import METODO_HASH_SENHA
+        UsuarioDAO().inserir(Usuario("controlador_1", generate_password_hash("ctrl_pass_tst", method=METODO_HASH_SENHA), "controlador", 1))
+        UsuarioDAO().inserir(Usuario("controlador_2", generate_password_hash("ctrl_pass_tst", method=METODO_HASH_SENHA), "controlador", 2))
 
         leituras = [
             Leitura(None, s1, "Fluxo_Veiculos", 65.0, "2026-12-01 10:00:00"),

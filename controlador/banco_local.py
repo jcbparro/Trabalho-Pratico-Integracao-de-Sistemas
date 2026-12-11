@@ -74,13 +74,18 @@ class BancoLocal:
         """
         sql_sens = """
         INSERT OR IGNORE INTO sensores_locais
-            (id_sensor, id_cruzamento, tipo_sensor, estado_operacao)
-        VALUES (?, ?, ?, ?)
+            (id_sensor, id_cruzamento, id_tipo_sensor, id_estado_operacao)
+        VALUES (
+            ?,
+            ?,
+            (SELECT id_tipo_sensor FROM tipos_sensores_locais WHERE nome = ?),
+            (SELECT id_estado_operacao FROM estados_operacao_locais WHERE nome = ?)
+        )
         """
         sql_leit = """
         INSERT INTO leituras_locais
-            (id_sensor, tipo_medicao, valor, timestamp)
-        VALUES (?, ?, ?, ?)
+            (id_sensor, valor, timestamp)
+        VALUES (?, ?, ?)
         """
         with self.conexao:
             self.conexao.executemany(
@@ -100,19 +105,19 @@ class BancoLocal:
             self.conexao.executemany(
                 sql_leit,
                 [
-                    (l["id_sensor"], l["tipo_medicao"], l["valor"], l["timestamp"])
+                    (l["id_sensor"], l["valor"], l["timestamp"])
                     for l in leituras
                 ],
             )
 
-    def inserir_leitura(self, id_sensor, tipo_medicao, valor, timestamp):
+    def inserir_leitura(self, id_sensor, valor, timestamp):
         sql = """
         INSERT INTO leituras_locais
-            (id_sensor, tipo_medicao, valor, timestamp)
-        VALUES (?, ?, ?, ?)
+            (id_sensor, valor, timestamp)
+        VALUES (?, ?, ?)
         """
         with self.conexao:
-            cursor = self.conexao.execute(sql, (id_sensor, tipo_medicao, valor, timestamp))
+            cursor = self.conexao.execute(sql, (id_sensor, valor, timestamp))
         return cursor.lastrowid
 
     def listar_cruzamentos_pendentes(self):
@@ -131,10 +136,17 @@ class BancoLocal:
 
     def listar_sensores_pendentes(self):
         sql = """
-        SELECT s.id_sensor, s.id_cruzamento, s.tipo_sensor, s.estado_operacao
+        SELECT s.id_sensor,
+               s.id_cruzamento,
+               ts.nome AS tipo_sensor,
+               eo.nome AS estado_operacao
         FROM sensores_locais AS s
         JOIN cruzamentos_locais AS c
             ON s.id_cruzamento = c.id_cruzamento
+        JOIN tipos_sensores_locais AS ts
+            ON s.id_tipo_sensor = ts.id_tipo_sensor
+        JOIN estados_operacao_locais AS eo
+            ON s.id_estado_operacao = eo.id_estado_operacao
         WHERE c.sincronizado = 1
           AND s.sincronizado = 0
         ORDER BY s.id_sensor ASC
@@ -148,18 +160,32 @@ class BancoLocal:
 
     def listar_sensores_para_geracao(self):
         sql_ativos = """
-        SELECT s.id_sensor, s.id_cruzamento, s.tipo_sensor, s.estado_operacao
+        SELECT s.id_sensor,
+               s.id_cruzamento,
+               ts.nome AS tipo_sensor,
+               eo.nome AS estado_operacao
         FROM sensores_locais AS s
-        WHERE s.estado_operacao = 'Ativo'
+        JOIN tipos_sensores_locais AS ts
+            ON s.id_tipo_sensor = ts.id_tipo_sensor
+        JOIN estados_operacao_locais AS eo
+            ON s.id_estado_operacao = eo.id_estado_operacao
+        WHERE eo.operante = 1
         ORDER BY s.id_sensor ASC
         """
         linhas = self.conexao.execute(sql_ativos).fetchall()
         if linhas:
             return [dict(linha) for linha in linhas]
         sql_todos = """
-        SELECT id_sensor, id_cruzamento, tipo_sensor, estado_operacao
-        FROM sensores_locais
-        ORDER BY id_sensor ASC
+        SELECT s.id_sensor,
+               s.id_cruzamento,
+               ts.nome AS tipo_sensor,
+               eo.nome AS estado_operacao
+        FROM sensores_locais AS s
+        JOIN tipos_sensores_locais AS ts
+            ON s.id_tipo_sensor = ts.id_tipo_sensor
+        JOIN estados_operacao_locais AS eo
+            ON s.id_estado_operacao = eo.id_estado_operacao
+        ORDER BY s.id_sensor ASC
         """
         return [dict(linha) for linha in self.conexao.execute(sql_todos).fetchall()]
 
@@ -167,7 +193,7 @@ class BancoLocal:
         sql = """
         SELECT l.id_local,
                l.id_sensor,
-               l.tipo_medicao,
+               tm.nome AS tipo_medicao,
                l.valor,
                l.timestamp,
                s.id_cruzamento,
@@ -175,11 +201,20 @@ class BancoLocal:
         FROM leituras_locais AS l
         JOIN sensores_locais AS s
             ON l.id_sensor = s.id_sensor
+        JOIN tipos_sensores_locais AS ts
+            ON s.id_tipo_sensor = ts.id_tipo_sensor
+        JOIN tipos_medicao_locais AS tm
+            ON ts.id_tipo_medicao = tm.id_tipo_medicao
         JOIN cruzamentos_locais AS c
             ON s.id_cruzamento = c.id_cruzamento
         WHERE l.enviado = 0
           AND s.sincronizado = 1
           AND c.sincronizado = 1
+          AND (
+              l.ultimo_status_http IS NULL
+              OR l.ultimo_status_http NOT IN (400, 404, 409)
+              OR l.tentativas < 3
+          )
         ORDER BY l.id_local ASC
         """
         if limite is not None:

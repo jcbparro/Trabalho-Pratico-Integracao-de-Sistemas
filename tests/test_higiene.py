@@ -151,7 +151,8 @@ def test_finais_de_linha_lf_estrito():
         REPO_ROOT / "docker-compose.yml",
         REPO_ROOT / "README.md",
         *sorted(REPO_ROOT.glob(".env.*-example")),
-        *sorted((REPO_ROOT / "tests").glob("*.py")),
+        *sorted((REPO_ROOT / "sql").glob("*.sql")),
+        *sorted(_arquivos_python()),
     ]
     for caminho in alvos:
         conteudo = caminho.read_bytes()

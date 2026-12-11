@@ -1,11 +1,18 @@
+import math
+import re
+
+import psycopg2
 import pytest
 
 import core.banco as banco_api
 import core.bootstrap as bootstrap_api
 import main as api_main
 from core.definitions import ID_INT_MAX
+from model.dao import SensorDAO
 from model.modelos import Cruzamento, Leitura, Sensor
-from tests.conftest import API_KEY_TESTE, auth_headers
+from tests.conftest import API_KEY_TESTE, _FakeIntegrityError, auth_headers
+
+PADRAO_TIMESTAMP_STR = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 
 def test_health_sem_api_key_e_falha_banco(client):
@@ -252,22 +259,33 @@ def test_consultas_join_e_relatorios(client, cenario_populado):
     assert client.get("/sensores?estado_operacao=Falha", headers=opr).status_code == 200
     assert client.get("/sensores?id_cruzamento=1&estado_operacao=Ativo", headers=opr).status_code == 400
     assert client.get("/leituras?tipo_medicao=Temperatura", headers=opr).status_code == 200
+    leituras_lista = client.get("/leituras", headers=opr).get_json()
+    assert len(leituras_lista) == 6
+    assert all(PADRAO_TIMESTAMP_STR.fullmatch(item["timestamp"]) for item in leituras_lista)
+
+    leitura_1 = client.get("/leituras/1", headers=opr)
+    assert leitura_1.status_code == 200
+    assert PADRAO_TIMESTAMP_STR.fullmatch(leitura_1.get_json()["timestamp"])
 
     top = client.get("/leituras/top-temperaturas", headers=opr)
     assert top.status_code == 200
     assert top.get_json()[0]["temperatura_c"] == 81.5
+    assert PADRAO_TIMESTAMP_STR.fullmatch(top.get_json()[0]["timestamp"])
 
     alertas = client.get("/leituras/alertas?valor_minimo=75", headers=opr)
     assert alertas.status_code == 200
     assert len(alertas.get_json()) == 1
+    assert PADRAO_TIMESTAMP_STR.fullmatch(alertas.get_json()[0]["timestamp"])
 
     alto_fluxo = client.get("/leituras/alto-fluxo?valor_minimo=30", headers=opr)
     assert alto_fluxo.status_code == 200
     assert alto_fluxo.get_json()[0]["qtd_pedestres"] == 42.0
+    assert PADRAO_TIMESTAMP_STR.fullmatch(alto_fluxo.get_json()[0]["timestamp"])
 
     recentes = client.get("/leituras/recentes?id_cruzamento=1", headers=opr)
     assert recentes.status_code == 200
     assert len(recentes.get_json()) == 4
+    assert all(PADRAO_TIMESTAMP_STR.fullmatch(item["timestamp"]) for item in recentes.get_json())
 
     media_v = client.get("/relatorios/media-veiculos", headers=opr)
     assert media_v.status_code == 200
@@ -406,7 +424,7 @@ def test_casos_de_borda_validacao(client, cenario_populado):
         with pytest.raises(ValueError):
             Leitura(None, s, "Temperatura", invalido, "2026-12-01 10:00:00")
 
-    for ts_invalido in ("26-12-01 10:00:00", "２０２６-12-01 10:00:00", "2026-02-30 10:00:00"):
+    for ts_invalido in ("26-12-01 10:00:00", "２０２６-12-01 10:00:00", "2026-02-30 10:00:00", "2026-02-31 99:99:99"):
         assert client.post(
             "/leituras",
             json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 10, "timestamp": ts_invalido},
@@ -429,3 +447,181 @@ def test_casos_de_borda_validacao(client, cenario_populado):
             json={"login": login_invalido, "senha": "segredo", "perfil": "operador"},
             headers=adm,
         ).status_code == 400
+
+
+def test_encapsulamento_cruzamento_sensores_e_remover_sensor():
+    c1 = Cruzamento(1, "Av. Paulista", "Rua Augusta", 60)
+    c2 = Cruzamento(2, "Av. Brasil", "Av. Reboucas", 90)
+    s1 = Sensor(1, "Camera_Veiculos", "Ativo", c1)
+
+    assert isinstance(c1.sensores, tuple)
+    assert c1.sensores == (s1,)
+    with pytest.raises(AttributeError):
+        c1.sensores = []
+    with pytest.raises(AttributeError):
+        c1.sensores.append(s1)
+
+    # Boolean True nao pode remover sensor #1 (True == 1 em Python)
+    assert c1.remover_sensor(True) is False
+    assert c1.sensores == (s1,)
+    assert s1.cruzamento is c1
+    assert c1.remover_sensor(0) is False
+    assert c1.remover_sensor("1") is False
+    assert c1.remover_sensor(999) is False
+
+    assert c1.remover_sensor(1) is True
+    assert c1.sensores == ()
+    assert s1.cruzamento is None
+
+    s1.cruzamento = c1
+    assert c1.sensores == (s1,)
+    s1.cruzamento = c2
+    assert c1.sensores == ()
+    assert c2.sensores == (s1,)
+    assert s1.cruzamento is c2
+    s1.cruzamento = None
+    assert c2.sensores == ()
+    assert s1.cruzamento is None
+
+
+def test_integridade_3nf_triggers_e_pgcode(client, cenario_populado, db_memoria, monkeypatch):
+    adm = auth_headers(*cenario_populado["admin"])
+
+    # Garante que a trigger do banco devolve 409 (pgcode 23514) mesmo sem o pre-check
+    monkeypatch.setattr(SensorDAO, "possui_leituras", lambda _self, _id: False)
+    resp_409 = client.put(
+        "/sensores/1",
+        json={"id_cruzamento": 1, "tipo_sensor": "Sensor_Temperatura", "estado_operacao": "Ativo"},
+        headers=adm,
+    )
+    assert resp_409.status_code == 409
+
+    # Diferencia pgcode 23503 (400) de 23514 (409)
+    def _erro_fk(_self, _sensor):
+        raise _FakeIntegrityError("fk cruzamento", pgcode="23503")
+
+    monkeypatch.setattr(SensorDAO, "atualizar", _erro_fk)
+    resp_400 = client.put(
+        "/sensores/1",
+        json={"id_cruzamento": 1, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"},
+        headers=adm,
+    )
+    assert resp_400.status_code == 400
+
+    # Prova direta das constraints e triggers 3NF no schema espelho
+    cur = db_memoria.cursor()
+    with pytest.raises(psycopg2.IntegrityError) as exc_neg:
+        cur.execute(
+            "INSERT INTO leituras (id_sensor, valor, timestamp) VALUES (?, ?, ?)",
+            (1, -5.0, "2026-12-01 10:00:00"),
+        )
+    assert exc_neg.value.pgcode == "23514"
+
+    with pytest.raises(psycopg2.IntegrityError) as exc_ts:
+        cur.execute(
+            "INSERT INTO leituras (id_sensor, valor, timestamp) VALUES (?, ?, ?)",
+            (1, 10.0, "2026-02-31 99:99:99"),
+        )
+    assert exc_ts.value.pgcode == "23514"
+
+    with pytest.raises(psycopg2.IntegrityError) as exc_usr:
+        cur.execute(
+            "INSERT INTO usuarios (login, senha_hash, id_perfil, id_cruzamento) VALUES (?, ?, 1, 1)",
+            ("adm_cruz_invalido", "hash_valido"),
+        )
+    assert exc_usr.value.pgcode == "23514"
+
+    # Trigger de mudanca de tipo nao mascara FK (23503) nem NOT NULL (23502)
+    with pytest.raises(psycopg2.IntegrityError) as exc_fk_tipo:
+        cur.execute("UPDATE sensores SET id_tipo_sensor = 999 WHERE id_sensor = 1")
+    assert exc_fk_tipo.value.pgcode == "23503"
+
+    with pytest.raises(psycopg2.IntegrityError) as exc_nn_tipo:
+        cur.execute("UPDATE sensores SET id_tipo_sensor = NULL WHERE id_sensor = 1")
+    assert exc_nn_tipo.value.pgcode == "23502"
+
+
+def test_hardening_red_team_inputs_hostis_e_idor(client, cenario_populado, db_memoria):
+    adm = auth_headers(*cenario_populado["admin"])
+    c1 = auth_headers(*cenario_populado["controlador_1"])
+
+    # Surrogates UTF-16, JSON aninhado, NUL em senha e limites retornam 400/413 (nunca 500)
+    assert client.post(
+        "/cruzamentos",
+        data='{"id_cruzamento": 77, "via_principal": "Av. \\ud800", "via_transversal": "Rua C", "tempo_ciclo": 60}',
+        content_type="application/json",
+        headers=adm,
+    ).status_code == 400
+    assert client.post(
+        "/usuarios",
+        data='{"login": "op_sur", "senha": "\\ud800", "perfil": "operador"}',
+        content_type="application/json",
+        headers=adm,
+    ).status_code == 400
+    assert client.post(
+        "/usuarios",
+        json={"login": "op_nul", "senha": "ab\x00cd", "perfil": "operador"},
+        headers=adm,
+    ).status_code == 400
+    assert client.post(
+        "/cruzamentos",
+        data="[" * 5000 + "]" * 5000,
+        content_type="application/json",
+        headers=adm,
+    ).status_code == 400
+    assert client.post(
+        "/cruzamentos",
+        json={"id_cruzamento": 78, "via_principal": "A" * 201, "via_transversal": "Rua B", "tempo_ciclo": 60},
+        headers=adm,
+    ).status_code == 400
+    assert client.post(
+        "/cruzamentos",
+        data='{"via_principal": "' + ("X" * 70000) + '"}',
+        content_type="application/json",
+        headers=adm,
+    ).status_code == 413
+
+    # Escape de curingas ILIKE, inteiros estritos em query string e consistencia 404 nos PUTs
+    assert client.get("/cruzamentos?localizacao=%25", headers=adm).get_json() == []
+    assert client.get("/cruzamentos?localizacao=_", headers=adm).get_json() == []
+    assert client.get("/sensores?id_cruzamento=1_0", headers=adm).status_code == 400
+    assert client.get("/sensores?id_cruzamento=%D9%A1", headers=adm).status_code == 400
+    assert client.get("/relatorios/pedestres-ciclo-longo?tempo_ciclo=1_0", headers=adm).status_code == 400
+
+    assert client.put("/cruzamentos/0", json={"via_principal": "A", "via_transversal": "B", "tempo_ciclo": 60}, headers=adm).status_code == 404
+    assert client.put(f"/cruzamentos/{ID_INT_MAX + 1}", json={"via_principal": "A", "via_transversal": "B", "tempo_ciclo": 60}, headers=adm).status_code == 404
+    assert client.put("/sensores/9999", json={"id_cruzamento": 9999, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"}, headers=adm).status_code == 404
+    assert client.put("/leituras/9999", json={"id_sensor": 9999, "tipo_medicao": "Fluxo_Veiculos", "valor": 10, "timestamp": "2026-12-01 10:00:00"}, headers=adm).status_code == 404
+
+    # Sem oraculo IDOR para controlador (403 uniforme para outros cruzamentos e IDs inexistentes)
+    assert client.get("/sensores/4", headers=c1).status_code == 403
+    assert client.get("/sensores/9999", headers=c1).status_code == 403
+    assert client.get("/leituras/5", headers=c1).status_code == 403
+    assert client.get("/leituras/9999", headers=c1).status_code == 403
+    assert client.post(
+        "/leituras",
+        json={"id_sensor": 9999, "tipo_medicao": "Fluxo_Veiculos", "valor": 1, "timestamp": "2026-12-01 10:00:00"},
+        headers=c1,
+    ).status_code == 403
+
+    # Normalizacao de -0.0, definir_id encapsulado e limiar_alerta vindo do banco 3NF
+    resp_zero = client.post(
+        "/leituras",
+        json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": -0.0, "timestamp": "2026-12-01 14:00:00"},
+        headers=adm,
+    )
+    assert resp_zero.status_code == 201
+    assert math.copysign(1.0, resp_zero.get_json()["valor"]) > 0
+
+    c_obj = Cruzamento(1, "Av. A", "Rua B", 60)
+    s_obj = Sensor(1, "Sensor_Temperatura", "Ativo", c_obj)
+    l_obj = Leitura(None, s_obj, "Temperatura", 25.0, "2026-12-01 10:00:00")
+    l_obj.definir_id(10)
+    assert l_obj.id_leitura == 10
+    with pytest.raises(ValueError):
+        l_obj.definir_id(11)
+
+    db_memoria.cursor().execute("UPDATE tipos_medicao SET limiar_alerta = 10.0 WHERE nome = 'Temperatura'")
+    db_memoria.commit()
+    leituras_temp = client.get("/leituras?tipo_medicao=Temperatura", headers=adm).get_json()
+    assert all(item["alerta_critico"] is True for item in leituras_temp)

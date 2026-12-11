@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 from typing import Any
 
 PADRAO_STATUS_HTTP = re.compile(r"^HTTP/\S+\s+(\d{3})\b")
@@ -17,6 +18,10 @@ class RespostaHTTP:
     status: int | None
     dados: Any = None
     erro: str | None = None
+
+
+def _contem_controle(texto):
+    return any(ord(c) < 32 or ord(c) == 127 for c in texto)
 
 
 def _sanitizar_texto(texto, segredos):
@@ -88,8 +93,8 @@ class ClienteHTTPie:
         if not url_limpa.startswith(("http://", "https://")):
             raise ValueError("api_url deve iniciar com http:// ou https://")
         chave_limpa = str(api_key or "").strip()
-        if not chave_limpa:
-            raise ValueError("api_key deve ser texto não vazio")
+        if not chave_limpa or _contem_controle(chave_limpa):
+            raise ValueError("api_key deve ser texto válido e não vazio")
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout deve ser número positivo")
 
@@ -115,6 +120,30 @@ class ClienteHTTPie:
                 segredos.append(str(extra))
         return tuple(segredos)
 
+    def _criar_sessao_temporaria(self, enviar_api_key, usuario, senha):
+        sessao = {
+            "__meta__": {"about": "HTTPie session file", "httpie": "3.2.4"},
+            "auth": {"type": None, "raw_auth": None},
+            "cookies": [],
+            "headers": [],
+        }
+        if enviar_api_key:
+            sessao["headers"].append({"name": "X-API-Key", "value": self.api_key})
+        if usuario is not None and senha is not None:
+            sessao["auth"] = {"type": "basic", "raw_auth": f"{usuario}:{senha}"}
+
+        fd, caminho = tempfile.mkstemp(prefix="httpie_", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as arq:
+                json.dump(sessao, arq, ensure_ascii=False)
+        except Exception:
+            try:
+                os.unlink(caminho)
+            except OSError:
+                pass
+            raise
+        return caminho
+
     def _requisitar(
         self,
         metodo,
@@ -125,17 +154,24 @@ class ClienteHTTPie:
         enviar_api_key=True,
         segredos_extras=(),
     ):
+        if usuario is not None and (":" in usuario or _contem_controle(usuario)):
+            raise ValueError("usuario contém caractere inválido")
+        if senha is not None and any(ch in senha for ch in ("\r", "\n", "\x00")):
+            raise ValueError("senha contém caractere inválido")
+
         url = f"{self.api_url}/{rota.lstrip('/')}"
         segredos = self._coletar_segredos(usuario, senha, segredos_extras=segredos_extras)
 
         cmd = [self.executavel, "--pretty=none", "--print=hb", f"--timeout={self.timeout:g}"]
         if payload is None:
             cmd.append("--ignore-stdin")
-        if usuario is not None and senha is not None:
-            cmd.extend(["--auth-type=basic", f"--auth={usuario}:{senha}"])
+
+        caminho_sessao = None
+        if enviar_api_key or (usuario is not None and senha is not None):
+            caminho_sessao = self._criar_sessao_temporaria(enviar_api_key, usuario, senha)
+            cmd.append(f"--session-read-only={caminho_sessao}")
+
         cmd.extend([metodo.upper(), url])
-        if enviar_api_key:
-            cmd.append(f"X-API-Key: {self.api_key}")
 
         entrada = None
         if payload is not None:
@@ -165,6 +201,12 @@ class ClienteHTTPie:
             return RespostaHTTP(None, None, f"Timeout ao chamar {metodo.upper()} {rota}")
         except OSError as erro:
             return RespostaHTTP(None, None, _sanitizar_texto(f"Erro ao executar HTTPie: {erro}", segredos))
+        finally:
+            if caminho_sessao is not None:
+                try:
+                    os.unlink(caminho_sessao)
+                except OSError:
+                    pass
 
         return _interpretar_saida(proc.stdout, proc.stderr, proc.returncode, segredos)
 

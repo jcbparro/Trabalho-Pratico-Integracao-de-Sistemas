@@ -1,16 +1,39 @@
 import math
+import re
 
 from flask import Blueprint, request, url_for
 from werkzeug.security import generate_password_hash
 
 from autenticacao import auth, pode_acessar
-from core.banco import IntegrityError, rollback_conexao
-from core.definitions import ESTADOS_VALIDOS, TIPOS_MEDICAO_VALIDOS, eh_id_valido
+from core.banco import IntegrityError
+from core.definitions import (
+    ESTADOS_VALIDOS,
+    METODO_HASH_SENHA,
+    TAMANHO_MAX_SENHA,
+    TIPOS_MEDICAO_VALIDOS,
+    eh_id_valido,
+)
 from model.dao import CruzamentoDAO, LeituraDAO, SensorDAO, UsuarioDAO
 from model.modelos import Cruzamento, Leitura, Sensor, Usuario
 
 api = Blueprint("api", __name__)
 _NAO_BUSCADO = object()
+_DIGITOS_ASCII = re.compile(r"^[0-9]+$")
+
+
+def _ler_json():
+    try:
+        return request.get_json(silent=True)
+    except RecursionError:
+        return None
+
+
+def _ler_int_query(nome):
+    bruto = request.args.get(nome)
+    if bruto is None or not _DIGITOS_ASCII.fullmatch(bruto):
+        return None
+    valor = int(bruto)
+    return valor if eh_id_valido(valor) else None
 
 
 def _validar_cruzamento(dados, id_url=None):
@@ -24,8 +47,6 @@ def _validar_cruzamento(dados, id_url=None):
             return None, "id_cruzamento deve ser inteiro positivo"
         id_cruzamento = dados["id_cruzamento"]
     else:
-        if not eh_id_valido(id_url):
-            return None, "id_cruzamento deve ser inteiro positivo"
         if "id_cruzamento" in dados and (
             type(dados["id_cruzamento"]) is not int
             or dados["id_cruzamento"] != id_url
@@ -55,8 +76,6 @@ def _validar_sensor(dados, id_url=None):
             return None, "id_sensor deve ser inteiro positivo"
         id_sensor = dados["id_sensor"]
     else:
-        if not eh_id_valido(id_url):
-            return None, "id_sensor deve ser inteiro positivo"
         if "id_sensor" in dados and (
             type(dados["id_sensor"]) is not int
             or dados["id_sensor"] != id_url
@@ -91,8 +110,6 @@ def _validar_leitura(dados, id_url=None, sensor=_NAO_BUSCADO):
         if id_leitura is not None and not eh_id_valido(id_leitura):
             return None, "id_leitura deve ser inteiro positivo"
     else:
-        if not eh_id_valido(id_url):
-            return None, "id_leitura deve ser inteiro positivo"
         if "id_leitura" in dados and (
             type(dados["id_leitura"]) is not int
             or dados["id_leitura"] != id_url
@@ -126,8 +143,17 @@ def _validar_usuario(dados, somente_controlador=False):
         return None, "Faltam login, senha ou perfil", 400
     if somente_controlador and dados["perfil"] != "controlador":
         return None, "Acesso proibido", 403
-    if not isinstance(dados["senha"], str) or not dados["senha"].strip():
+    senha = dados["senha"]
+    if not isinstance(senha, str) or not senha.strip():
         return None, "senha deve ser texto não vazio", 400
+    if "\x00" in senha:
+        return None, "senha contém caractere inválido", 400
+    try:
+        senha.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "senha contém caractere Unicode inválido", 400
+    if len(senha) > TAMANHO_MAX_SENHA:
+        return None, f"senha excede o limite de {TAMANHO_MAX_SENHA} caracteres", 400
     id_cruzamento = dados.get("id_cruzamento")
     try:
         Usuario(dados["login"], "validacao", dados["perfil"], id_cruzamento)
@@ -137,7 +163,7 @@ def _validar_usuario(dados, somente_controlador=False):
         return None, "Cruzamento informado não encontrado", 400
     usuario = Usuario(
         dados["login"],
-        generate_password_hash(dados["senha"]),
+        generate_password_hash(senha, method=METODO_HASH_SENHA),
         dados["perfil"],
         id_cruzamento,
     )
@@ -179,13 +205,12 @@ def buscar_cruzamento(id_cruzamento):
 @api.post("/cruzamentos")
 @auth.login_required(role=["admin", "provisionador"])
 def criar_cruzamento():
-    cruzamento, erro = _validar_cruzamento(request.get_json(silent=True))
+    cruzamento, erro = _validar_cruzamento(_ler_json())
     if erro:
         return {"erro": erro}, 400
     try:
         CruzamentoDAO().inserir(cruzamento)
     except IntegrityError:
-        rollback_conexao()
         return {"erro": "id_cruzamento já cadastrado"}, 409
     return (
         cruzamento.to_dict(),
@@ -203,10 +228,9 @@ def criar_cruzamento():
 @api.put("/cruzamentos/<int:id_cruzamento>")
 @auth.login_required(role="admin")
 def atualizar_cruzamento(id_cruzamento):
-    cruzamento, erro = _validar_cruzamento(
-        request.get_json(silent=True),
-        id_url=id_cruzamento,
-    )
+    if not eh_id_valido(id_cruzamento):
+        return {"erro": "Cruzamento não encontrado"}, 404
+    cruzamento, erro = _validar_cruzamento(_ler_json(), id_url=id_cruzamento)
     if erro:
         return {"erro": erro}, 400
     if CruzamentoDAO().atualizar(cruzamento) == 0:
@@ -222,7 +246,6 @@ def excluir_cruzamento(id_cruzamento):
     try:
         removidos = CruzamentoDAO().excluir(id_cruzamento)
     except IntegrityError:
-        rollback_conexao()
         return {"erro": "Cruzamento possui sensores vinculados"}, 409
     if removidos == 0:
         return {"erro": "Cruzamento não encontrado"}, 404
@@ -243,8 +266,8 @@ def listar_sensores():
 
     # Exemplo 1: Consulta JOIN 1 - Sensores no cruzamento #1 (GET /sensores?id_cruzamento=1)
     if "id_cruzamento" in request.args:
-        id_cruzamento = request.args.get("id_cruzamento", type=int)
-        if not eh_id_valido(id_cruzamento):
+        id_cruzamento = _ler_int_query("id_cruzamento")
+        if id_cruzamento is None:
             return {"erro": "id_cruzamento deve ser inteiro positivo"}, 400
         if not pode_acessar(id_cruzamento):
             return {"erro": "Acesso proibido"}, 403
@@ -275,11 +298,12 @@ def listar_sensores():
 @api.get("/sensores/<int:id_sensor>")
 @auth.login_required(role=["admin", "operador", "controlador"])
 def buscar_sensor(id_sensor):
+    eh_controlador = auth.current_user().perfil == "controlador"
     if not eh_id_valido(id_sensor):
-        return {"erro": "Sensor não encontrado"}, 404
+        return ({"erro": "Acesso proibido"}, 403) if eh_controlador else ({"erro": "Sensor não encontrado"}, 404)
     sensor = SensorDAO().buscar(id_sensor)
     if sensor is None:
-        return {"erro": "Sensor não encontrado"}, 404
+        return ({"erro": "Acesso proibido"}, 403) if eh_controlador else ({"erro": "Sensor não encontrado"}, 404)
     id_cruz = sensor.cruzamento.id_cruzamento if sensor.cruzamento else None
     if not pode_acessar(id_cruz):
         return {"erro": "Acesso proibido"}, 403
@@ -289,13 +313,14 @@ def buscar_sensor(id_sensor):
 @api.post("/sensores")
 @auth.login_required(role=["admin", "provisionador"])
 def criar_sensor():
-    sensor, erro = _validar_sensor(request.get_json(silent=True))
+    sensor, erro = _validar_sensor(_ler_json())
     if erro:
         return {"erro": erro}, 400
     try:
         SensorDAO().inserir(sensor)
-    except IntegrityError:
-        rollback_conexao()
+    except IntegrityError as erro:
+        if getattr(erro, "pgcode", None) == "23503":
+            return {"erro": "Cruzamento informado não encontrado"}, 400
         return {"erro": "id_sensor já cadastrado"}, 409
     return (
         sensor.to_dict(),
@@ -307,25 +332,30 @@ def criar_sensor():
 @api.put("/sensores/<int:id_sensor>")
 @auth.login_required(role="admin")
 def atualizar_sensor(id_sensor):
-    sensor, erro = _validar_sensor(
-        request.get_json(silent=True),
-        id_url=id_sensor,
-    )
-    if erro:
-        return {"erro": erro}, 400
+    if not eh_id_valido(id_sensor):
+        return {"erro": "Sensor não encontrado"}, 404
     dao = SensorDAO()
     atual = dao.buscar(id_sensor)
     if atual is None:
         return {"erro": "Sensor não encontrado"}, 404
+    sensor, erro = _validar_sensor(_ler_json(), id_url=id_sensor)
+    if erro:
+        return {"erro": erro}, 400
     if atual.tipo_sensor != sensor.tipo_sensor and dao.possui_leituras(id_sensor):
         return {
             "erro": "Não é possível alterar tipo_sensor de sensor com leituras vinculadas"
         }, 409
     try:
         atualizados = dao.atualizar(sensor)
-    except IntegrityError:
-        rollback_conexao()
-        return {"erro": "Cruzamento informado não encontrado"}, 400
+    except IntegrityError as erro:
+        pgcode = getattr(erro, "pgcode", None)
+        if pgcode == "23514":
+            return {
+                "erro": "Não é possível alterar tipo_sensor de sensor com leituras vinculadas"
+            }, 409
+        if pgcode == "23503":
+            return {"erro": "Cruzamento informado não encontrado"}, 400
+        return {"erro": "Dados do sensor violam restrição de integridade"}, 400
     if atualizados == 0:
         return {"erro": "Sensor não encontrado"}, 404
     return sensor.to_dict(), 200
@@ -340,7 +370,6 @@ def excluir_sensor(id_sensor):
     try:
         removidos = SensorDAO().excluir(id_sensor)
     except IntegrityError:
-        rollback_conexao()
         return {"erro": "Sensor possui leituras vinculadas"}, 409
     if removidos == 0:
         return {"erro": "Sensor não encontrado"}, 404
@@ -362,11 +391,12 @@ def listar_leituras():
 @api.get("/leituras/<int:id_leitura>")
 @auth.login_required(role=["admin", "operador", "controlador"])
 def buscar_leitura(id_leitura):
+    eh_controlador = auth.current_user().perfil == "controlador"
     if not eh_id_valido(id_leitura):
-        return {"erro": "Leitura não encontrada"}, 404
+        return ({"erro": "Acesso proibido"}, 403) if eh_controlador else ({"erro": "Leitura não encontrada"}, 404)
     leitura = LeituraDAO().buscar(id_leitura)
     if leitura is None:
-        return {"erro": "Leitura não encontrada"}, 404
+        return ({"erro": "Acesso proibido"}, 403) if eh_controlador else ({"erro": "Leitura não encontrada"}, 404)
     id_cruz = (
         leitura.sensor.cruzamento.id_cruzamento
         if leitura.sensor.cruzamento
@@ -381,17 +411,21 @@ def buscar_leitura(id_leitura):
 @api.post("/leituras")
 @auth.login_required(role=["admin", "controlador"])
 def criar_leitura():
-    dados = request.get_json(silent=True)
+    dados = _ler_json()
+    eh_controlador = auth.current_user().perfil == "controlador"
     if (
-        auth.current_user().perfil == "controlador"
+        eh_controlador
         and isinstance(dados, dict)
         and dados.get("id_leitura") is not None
     ):
         return {"erro": "Acesso proibido"}, 403
     sensor = _NAO_BUSCADO
     if isinstance(dados, dict) and eh_id_valido(dados.get("id_sensor")):
-        sensor = SensorDAO().buscar(dados["id_sensor"])
-        if sensor is not None:
+        sensor = SensorDAO().buscar(dados["id_sensor"], travar=True)
+        if sensor is None:
+            if eh_controlador:
+                return {"erro": "Acesso proibido"}, 403
+        else:
             id_cruz = (
                 sensor.cruzamento.id_cruzamento
                 if sensor.cruzamento
@@ -405,8 +439,12 @@ def criar_leitura():
         return {"erro": erro}, 400
     try:
         LeituraDAO().inserir(leitura)
-    except IntegrityError:
-        rollback_conexao()
+    except IntegrityError as erro:
+        pgcode = getattr(erro, "pgcode", None)
+        if pgcode == "23503":
+            return {"erro": "Sensor informado não encontrado"}, 400
+        if pgcode == "23514":
+            return {"erro": "Valor inválido para o tipo de medição do sensor"}, 400
         return {"erro": "id_leitura já cadastrado"}, 409
     return (
         leitura.to_dict(),
@@ -418,16 +456,16 @@ def criar_leitura():
 @api.put("/leituras/<int:id_leitura>")
 @auth.login_required(role="admin")
 def atualizar_leitura(id_leitura):
-    leitura, erro = _validar_leitura(
-        request.get_json(silent=True),
-        id_url=id_leitura,
-    )
+    if not eh_id_valido(id_leitura) or LeituraDAO().buscar(id_leitura) is None:
+        return {"erro": "Leitura não encontrada"}, 404
+    leitura, erro = _validar_leitura(_ler_json(), id_url=id_leitura)
     if erro:
         return {"erro": erro}, 400
     try:
         atualizados = LeituraDAO().atualizar(leitura)
-    except IntegrityError:
-        rollback_conexao()
+    except IntegrityError as erro:
+        if getattr(erro, "pgcode", None) == "23514":
+            return {"erro": "Valor inválido para o tipo de medição do sensor"}, 400
         return {"erro": "Sensor informado não encontrado"}, 400
     if atualizados == 0:
         return {"erro": "Leitura não encontrada"}, 404
@@ -499,8 +537,8 @@ def leituras_alto_fluxo():
 @api.get("/leituras/recentes")
 @auth.login_required(role=["admin", "operador", "controlador"])
 def leituras_recentes():
-    cruzamento = request.args.get("id_cruzamento", type=int)
-    if not eh_id_valido(cruzamento):
+    cruzamento = _ler_int_query("id_cruzamento")
+    if cruzamento is None:
         return {"erro": "Informe id_cruzamento inteiro positivo"}, 400
     if not pode_acessar(cruzamento):
         return {"erro": "Acesso proibido"}, 403
@@ -539,8 +577,8 @@ def relatorio_resumo_medicoes():
 @auth.login_required(role=["admin", "operador"])
 def relatorio_pedestres_ciclo_longo():
     tipo = request.args.get("tipo_medicao", default="Fluxo_Pedestres")
-    tempo = request.args.get("tempo_ciclo", type=int)
-    if tipo != "Fluxo_Pedestres" or not eh_id_valido(tempo):
+    tempo = _ler_int_query("tempo_ciclo")
+    if tipo != "Fluxo_Pedestres" or tempo is None:
         return {
             "erro": "Informe tipo_medicao=Fluxo_Pedestres e tempo_ciclo inteiro positivo"
         }, 400
@@ -575,15 +613,19 @@ def listar_usuarios():
 def criar_usuario():
     somente_controlador = auth.current_user().perfil == "provisionador"
     usuario, erro, status = _validar_usuario(
-        request.get_json(silent=True),
+        _ler_json(),
         somente_controlador=somente_controlador,
     )
     if erro:
         return {"erro": erro}, status
     try:
         UsuarioDAO().inserir(usuario)
-    except IntegrityError:
-        rollback_conexao()
+    except IntegrityError as erro:
+        pgcode = getattr(erro, "pgcode", None)
+        if pgcode == "23503":
+            return {"erro": "Cruzamento informado não encontrado"}, 400
+        if pgcode in ("23514", "23502"):
+            return {"erro": "Relação entre perfil e id_cruzamento inválida"}, 400
         return {"erro": "login ou id_cruzamento já cadastrado"}, 409
     return usuario.to_dict(), 201
 
@@ -608,6 +650,11 @@ def erro_nao_encontrado(_erro):
 @api.app_errorhandler(405)
 def erro_metodo_nao_permitido(_erro):
     return {"erro": "Método HTTP não permitido para esta rota"}, 405
+
+
+@api.app_errorhandler(413)
+def erro_payload_grande(_erro):
+    return {"erro": "Corpo da requisição excede o limite permitido"}, 413
 
 
 @api.app_errorhandler(500)

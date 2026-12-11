@@ -15,6 +15,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env.api", override=False)
 
 def criar_app():
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
     api_key = os.environ.get("API_KEY", "").strip()
     if not api_key:
@@ -44,9 +45,8 @@ def criar_app():
     return app
 
 
-app = criar_app()
-
 if __name__ == "__main__":
+    app = criar_app()
     garantir_usuarios_iniciais()
     porta_texto = os.environ.get("API_PORT", "5000").strip() or "5000"
     try:

@@ -1,17 +1,17 @@
 from flask_httpauth import HTTPBasicAuth
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from core.definitions import PERFIS_SEM_CRUZAMENTO
+from core.definitions import METODO_HASH_SENHA, PERFIS_SEM_CRUZAMENTO, TAMANHO_MAX_SENHA
 from model.dao import UsuarioDAO
 
 auth = HTTPBasicAuth()
 # Executa a mesma verificação de hash mesmo quando o login não existe.
-HASH_FICTICIO = generate_password_hash("senha-ficticia-nao-utilizada")
+HASH_FICTICIO = generate_password_hash("senha-ficticia-nao-utilizada", method=METODO_HASH_SENHA)
 
 
 @auth.verify_password
 def verificar_senha(login, senha):
-    if not login or not senha or "\x00" in login:
+    if not login or not senha or "\x00" in login or "\x00" in senha or len(senha) > TAMANHO_MAX_SENHA:
         return None
     usuario = UsuarioDAO().buscar(login)
     senha_hash = usuario.senha_hash if usuario else HASH_FICTICIO

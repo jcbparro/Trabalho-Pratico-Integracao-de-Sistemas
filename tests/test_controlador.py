@@ -18,16 +18,47 @@ def test_banco_local_schema_fks_checks_e_store_and_forward(tmp_path):
         modo = banco.conexao.execute("PRAGMA journal_mode").fetchone()[0]
         assert modo.lower() == "wal"
 
+        tabelas = {
+            linha["name"]
+            for linha in banco.conexao.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert {
+            "tipos_medicao_locais",
+            "tipos_sensores_locais",
+            "estados_operacao_locais",
+            "cruzamentos_locais",
+            "sensores_locais",
+            "leituras_locais",
+        }.issubset(tabelas)
+
+        colunas_leituras = {
+            linha["name"]
+            for linha in banco.conexao.execute("PRAGMA table_info(leituras_locais)").fetchall()
+        }
+        assert "tipo_medicao" not in colunas_leituras
+
         with pytest.raises(sqlite3.IntegrityError):
             banco.conexao.execute(
-                "INSERT INTO sensores_locais (id_sensor, id_cruzamento, tipo_sensor, estado_operacao) "
-                "VALUES (1, 999, 'Camera_Veiculos', 'Ativo')"
+                "INSERT INTO sensores_locais (id_sensor, id_cruzamento, id_tipo_sensor, id_estado_operacao) "
+                "VALUES (1, 999, 1, 1)"
             )
 
         with pytest.raises(sqlite3.IntegrityError):
             banco.conexao.execute(
                 "INSERT INTO cruzamentos_locais (id_cruzamento, via_principal, via_transversal, tempo_ciclo, login_controlador) "
                 "VALUES (1, 'Av. Igual', 'Av. Igual', 60, 'controlador_1')"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.conexao.execute(
+                "INSERT INTO cruzamentos_locais (id_cruzamento, via_principal, via_transversal, tempo_ciclo, login_controlador) "
+                "VALUES (1, 'Av. A', 'Rua B', 60, 'controlador/1')"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.conexao.execute(
+                "INSERT INTO cruzamentos_locais (id_cruzamento, via_principal, via_transversal, tempo_ciclo, login_controlador) "
+                "VALUES (1, 'Av. A', 'Rua B', 60, 'ctrl\n1')"
             )
 
         with pytest.raises(sqlite3.IntegrityError):
@@ -43,11 +74,26 @@ def test_banco_local_schema_fks_checks_e_store_and_forward(tmp_path):
         banco.salvar_topologia_inicial(cruzamentos, sensores, leituras)
 
         with pytest.raises(sqlite3.IntegrityError):
-            banco.inserir_leitura(1, "Fluxo_Veiculos", -1.0, "2026-12-01 10:00:00")
+            banco.inserir_leitura(1, -1.0, "2026-12-01 10:00:00")
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.inserir_leitura(1, 10.0, "2026-02-31 10:00:00")
+
+        for invalido in (float("inf"), float("-inf"), float("nan")):
+            with pytest.raises(sqlite3.IntegrityError):
+                banco.inserir_leitura(1, invalido, "2026-12-01 10:00:00")
+
+        with pytest.raises(sqlite3.IntegrityError):
+            banco.conexao.execute("UPDATE sensores_locais SET id_tipo_sensor = 3 WHERE id_sensor = 1")
+
+        # Sensor de temperatura (#3) aceita valor negativo
+        id_temp_neg = banco.inserir_leitura(3, -2.5, "2026-12-01 10:02:00")
+        assert id_temp_neg > 0
 
         assert banco.marcar_cruzamento_sincronizado(1) == 1
         assert banco.marcar_sensor_sincronizado(1) == 1
         pendentes = banco.listar_leituras_pendentes()
+        assert pendentes[0]["tipo_medicao"] in ("Temperatura", "Fluxo_Veiculos", "Fluxo_Pedestres")
         id_local = pendentes[0]["id_local"]
 
         assert banco.registrar_falha_leitura(id_local, status_http=503, erro="indisponivel") == 1
@@ -65,6 +111,12 @@ def test_banco_local_schema_fks_checks_e_store_and_forward(tmp_path):
         assert linha["id_leitura_api"] == 77
         assert linha["tentativas"] == 2
         assert linha["ultimo_erro"] is None
+
+        # Limite de tentativas evita loop infinito em erros permanentes 400
+        id_ruim = banco.inserir_leitura(1, 12.0, "2026-12-01 10:20:00")
+        for _ in range(3):
+            assert banco.registrar_falha_leitura(id_ruim, status_http=400, erro="payload invalido") == 1
+        assert all(item["id_local"] != id_ruim for item in banco.listar_leituras_pendentes())
 
 
 def test_gerador_telemetria_determinismo_e_limites():
@@ -105,9 +157,18 @@ def test_gerador_telemetria_determinismo_e_limites():
 
 def test_cliente_httpie_comando_parsing_e_sanitizacao(monkeypatch):
     chamadas = []
+    sessoes_capturadas = []
 
     def fake_run(cmd, **kwargs):
-        chamadas.append((cmd, kwargs))
+        sessao_lida = None
+        caminho_sessao = None
+        for arg in cmd:
+            if arg.startswith("--session-read-only="):
+                caminho_sessao = arg.split("=", 1)[1]
+                with open(caminho_sessao, "r", encoding="utf-8") as arq:
+                    sessao_lida = json.load(arq)
+        chamadas.append((cmd, kwargs, caminho_sessao))
+        sessoes_capturadas.append(sessao_lida)
         if cmd[-2] == "GET":
             stdout = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\": \"ok\"}"
             return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="pkg_resources is deprecated\n")
@@ -123,11 +184,12 @@ def test_cliente_httpie_comando_parsing_e_sanitizacao(monkeypatch):
 
     saude = cliente.verificar_saude()
     assert saude == RespostaHTTP(200, {"status": "ok"}, None)
-    cmd_get, kw_get = chamadas[0]
+    cmd_get, kw_get, sess_get_path = chamadas[0]
     assert "--pretty=none" in cmd_get
     assert "--print=hb" in cmd_get
     assert "--ignore-stdin" in cmd_get
-    assert "X-API-Key: =chave-secreta" not in cmd_get
+    assert sess_get_path is None
+    assert all("=chave-secreta" not in arg for arg in cmd_get)
     assert FILTRO_WARNING_PKG in kw_get["env"]["PYTHONWARNINGS"]
 
     resp_post = cliente.enviar_leitura(
@@ -137,11 +199,15 @@ def test_cliente_httpie_comando_parsing_e_sanitizacao(monkeypatch):
     )
     assert resp_post.status == 201
     assert resp_post.dados["id_leitura"] == 12
-    cmd_post, kw_post = chamadas[1]
+    cmd_post, kw_post, sess_post_path = chamadas[1]
     assert "--ignore-stdin" not in cmd_post
-    assert "--auth-type=basic" in cmd_post
-    assert "--auth=controlador_1:senha_super_secreta" in cmd_post
-    assert "X-API-Key: =chave-secreta" in cmd_post
+    # Credenciais e API Key nao vazam em argv; vao via sessao temporaria removida no finally
+    assert all("senha_super_secreta" not in arg for arg in cmd_post)
+    assert all("=chave-secreta" not in arg for arg in cmd_post)
+    assert sess_post_path is not None
+    assert not __import__("os").path.exists(sess_post_path)
+    assert sessoes_capturadas[1]["auth"] == {"type": "basic", "raw_auth": "controlador_1:senha_super_secreta"}
+    assert sessoes_capturadas[1]["headers"] == [{"name": "X-API-Key", "value": "=chave-secreta"}]
     assert json.loads(kw_post["input"])["id_sensor"] == 1
 
     # Sanitização de segredos e Base64 em erros

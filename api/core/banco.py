@@ -1,6 +1,8 @@
 # Gerenciamento de pool de conexões PostgreSQL por requisição
+import atexit
 from contextlib import contextmanager
 from contextvars import ContextVar
+import logging
 import os
 from pathlib import Path
 import threading
@@ -12,6 +14,7 @@ from psycopg2.extensions import TRANSACTION_STATUS_IDLE
 from psycopg2.pool import ThreadedConnectionPool
 
 IntegrityError = psycopg2.IntegrityError
+logger = logging.getLogger("api.banco")
 
 _pool = None
 _pool_lock = threading.Lock()
@@ -62,21 +65,42 @@ def _devolver_conexao(conexao):
         try:
             if not getattr(conexao, "closed", False):
                 conexao.close()
-        except psycopg2.Error:
-            pass
+        except psycopg2.Error as erro:
+            logger.warning("Falha ao fechar conexão fora do pool: %s", erro)
         return
 
     fechar = bool(getattr(conexao, "closed", False))
-    if not fechar:
-        try:
-            if conexao.info.transaction_status != TRANSACTION_STATUS_IDLE:
-                conexao.rollback()
-        except psycopg2.Error:
-            fechar = True
     try:
-        pool.putconn(conexao, close=fechar)
-    except psycopg2.Error:
-        pass
+        if not fechar and conexao.info.transaction_status != TRANSACTION_STATUS_IDLE:
+            conexao.rollback()
+    except psycopg2.Error as erro:
+        logger.warning("Falha ao reverter transação antes de devolver conexão: %s", erro)
+        fechar = True
+    finally:
+        try:
+            pool.putconn(conexao, close=fechar)
+        except psycopg2.Error as erro:
+            logger.warning("Falha ao devolver conexão ao pool: %s", erro)
+
+
+def _obter_conexao_saudavel():
+    pool = _obter_pool()
+    for tentativa in range(2):
+        conexao = pool.getconn()
+        try:
+            with conexao.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+            conexao.rollback()
+            return conexao
+        except psycopg2.Error as erro:
+            logger.warning("Descartando conexão obsoleta do pool (tentativa %d): %s", tentativa + 1, erro)
+            try:
+                pool.putconn(conexao, close=True)
+            except psycopg2.Error as erro_put:
+                logger.warning("Falha ao descartar conexão obsoleta: %s", erro_put)
+            if tentativa == 1:
+                raise
 
 
 def obter_conexao():
@@ -90,9 +114,10 @@ def obter_conexao():
     if has_app_context():
         conexao = getattr(g, "_conexao_db", None)
         if conexao is None or getattr(conexao, "closed", False):
+            g._conexao_db = None
             if conexao is not None:
                 _devolver_conexao(conexao)
-            conexao = _obter_pool().getconn()
+            conexao = _obter_conexao_saudavel()
             g._conexao_db = conexao
         return conexao
 
@@ -110,31 +135,32 @@ def fechar_conexao_requisicao(_exc=None):
 @contextmanager
 def sessao_banco():
     if _provedor_teste is not None:
-        yield _provedor_teste()
+        conexao = _provedor_teste()
+        try:
+            yield conexao
+        except Exception:
+            if not getattr(conexao, "closed", False):
+                try:
+                    conexao.rollback()
+                except psycopg2.Error as erro:
+                    logger.warning("Falha ao reverter conexão de teste: %s", erro)
+            raise
         return
 
-    conexao = _obter_pool().getconn()
+    conexao = _obter_conexao_saudavel()
     token = _conexao_ctx.set(conexao)
     try:
         yield conexao
+    except Exception:
+        if not getattr(conexao, "closed", False):
+            try:
+                conexao.rollback()
+            except psycopg2.Error as erro:
+                logger.warning("Falha ao reverter transação em sessao_banco: %s", erro)
+        raise
     finally:
         _conexao_ctx.reset(token)
         _devolver_conexao(conexao)
-
-
-def rollback_conexao():
-    if _provedor_teste is not None:
-        conexao = _provedor_teste()
-    else:
-        conexao = _conexao_ctx.get()
-        if conexao is None and has_app_context():
-            conexao = getattr(g, "_conexao_db", None)
-    if conexao is None or getattr(conexao, "closed", False):
-        return
-    try:
-        conexao.rollback()
-    except psycopg2.Error:
-        pass
 
 
 def verificar_conexao():
@@ -159,6 +185,9 @@ def fechar_pool():
 def definir_provedor_teste(provedor):
     global _provedor_teste
     _provedor_teste = provedor
+
+
+atexit.register(fechar_pool)
 
 
 if __name__ == "__main__":

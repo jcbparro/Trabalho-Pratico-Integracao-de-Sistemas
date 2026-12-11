@@ -27,9 +27,16 @@ ler_var_env() {
         _chave="${_chave%"${_chave##*[!$WS]}"}"
         [ "$_chave" = "$_alvo" ] || continue
         _valor="${_sem_esp#*=}"
+        _valor="${_valor#"${_valor%%[!$WS]*}"}"
         case "$_valor" in
             \"*\") _valor="${_valor#\"}"; _valor="${_valor%\"}" ;;
             \'*\') _valor="${_valor#\'}"; _valor="${_valor%\'}" ;;
+            *)
+                case "$_valor" in
+                    *" #"*) _valor="${_valor%% #*}" ;;
+                esac
+                _valor="${_valor%"${_valor##*[!$WS]}"}"
+                ;;
         esac
         _encontrado=0
         _resultado="$_valor"
@@ -87,6 +94,30 @@ done
 for _var in API_KEY PROVISIONADOR_USER PROVISIONADOR_PASSWORD; do
     comparar_var ".env.api" ".env.controlador" "$_var"
 done
+
+_pg_user="$(ler_var_env ".env.db" "POSTGRES_USER")"
+case "$_pg_user" in
+    pg_*)
+        echo "Erro: POSTGRES_USER não pode iniciar com 'pg_'." >&2
+        exit 1
+        ;;
+esac
+
+_adm_u="$(ler_var_env ".env.api" "ADMIN_USER")"
+_opr_u="$(ler_var_env ".env.api" "OPERADOR_USER")"
+_prv_u="$(ler_var_env ".env.api" "PROVISIONADOR_USER")"
+for _login in "$_adm_u" "$_opr_u" "$_prv_u"; do
+    case "$_login" in
+        *:*|*/*)
+            echo "Erro: logins iniciais em .env.api não podem conter ':' ou '/'." >&2
+            exit 1
+            ;;
+    esac
+done
+if [ "$_adm_u" = "$_opr_u" ] || [ "$_adm_u" = "$_prv_u" ] || [ "$_opr_u" = "$_prv_u" ]; then
+    echo "Erro: ADMIN_USER, OPERADOR_USER e PROVISIONADOR_USER devem ser distintos." >&2
+    exit 1
+fi
 
 if _api_port="$(ler_var_env ".env.api" "API_PORT")"; then
     _api_port="${_api_port#"${_api_port%%[!$WS]*}"}"

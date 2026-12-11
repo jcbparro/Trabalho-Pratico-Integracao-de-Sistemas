@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash
 
 from core.banco import sessao_banco
+from core.definitions import METODO_HASH_SENHA
 from model.dao import UsuarioDAO
 from model.modelos import Usuario
 
@@ -35,7 +36,7 @@ def garantir_usuarios_iniciais():
 
     usuarios = []
     for login, senha, perfil in credenciais:
-        usuarios.append(Usuario(login, generate_password_hash(senha), perfil))
+        usuarios.append(Usuario(login, generate_password_hash(senha, method=METODO_HASH_SENHA), perfil))
 
     criados = []
     with sessao_banco():
