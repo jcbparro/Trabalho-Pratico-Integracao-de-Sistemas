@@ -25,7 +25,7 @@ python -m venv .venv
 
 ---
 
-## Executar a suíte offline e higiene (22 testes)
+## Executar a suíte offline e higiene (28 testes)
 
 Os testes offline validam a API sobre o adaptador SQLite em memória (`tests/conftest.py`), o controlador local e as regras estáticas de higiene, pulando automaticamente os 7 testes E2E quando `RUN_E2E` não é `1`:
 
@@ -97,7 +97,7 @@ A flag `-s` exibe no terminal os resumos impressos pelos dois testes finais:
 
 ---
 
-## Executar tudo em uma única rodada
+## Executar tudo em uma única rodada (35 testes)
 
 Com o ambiente virtual ativo e o Docker em execução:
 

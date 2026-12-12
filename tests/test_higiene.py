@@ -23,6 +23,8 @@ def test_sem_artefatos_proibidos_e_regras_gitignore():
             eh_env_oculto = caminho.name == ".env" or caminho.name.startswith((".env.", ".env_"))
             if em_codigo and eh_env_oculto and not caminho.name.endswith("-example"):
                 raise AssertionError(f"Arquivo .env não deve existir dentro de código: {caminho}")
+            if caminho.name == ".coverage" or caminho.name.startswith(".coverage."):
+                raise AssertionError(f"Artefato de cobertura proibido encontrado: {caminho}")
             eh_env_db_raiz = caminho.parent == REPO_ROOT and caminho.name == ".env.db"
             if not eh_env_db_raiz:
                 assert not caminho.name.endswith(sufixos_proibidos), f"Artefato proibido encontrado: {caminho}"
@@ -41,6 +43,8 @@ def test_sem_artefatos_proibidos_e_regras_gitignore():
         "*.zip",
         "pgdata/",
         "controlador/dados/",
+        ".coverage",
+        ".coverage.*",
     ):
         assert regra in gitignore_linhas
     assert "!.env-example" not in gitignore_linhas
