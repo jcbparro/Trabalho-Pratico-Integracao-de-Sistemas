@@ -8,4 +8,4 @@ exec gunicorn \
     --threads 4 \
     --access-logfile - \
     --error-logfile - \
-    main:app
+    "main:criar_app()"

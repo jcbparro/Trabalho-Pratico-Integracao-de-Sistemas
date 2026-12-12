@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash
 
 from core.banco import sessao_banco
+from core.definitions import METODO_HASH_SENHA
 from model.dao import UsuarioDAO
 from model.modelos import Usuario
 
@@ -20,7 +21,7 @@ def _ler_credencial(var_usuario, var_senha):
     login = os.environ.get(var_usuario, "").strip()
     senha = os.environ.get(var_senha, "")
     if not login or not senha.strip():
-        raise RuntimeError(f"Defina {var_usuario} e {var_senha} no arquivo .env.")
+        raise RuntimeError(f"Defina {var_usuario} e {var_senha} no arquivo .env.api.")
     return login, senha
 
 
@@ -35,7 +36,7 @@ def garantir_usuarios_iniciais():
 
     usuarios = []
     for login, senha, perfil in credenciais:
-        usuarios.append(Usuario(login, generate_password_hash(senha), perfil))
+        usuarios.append(Usuario(login, generate_password_hash(senha, method=METODO_HASH_SENHA), perfil))
 
     criados = []
     with sessao_banco():
@@ -47,6 +48,6 @@ def garantir_usuarios_iniciais():
 
 
 if __name__ == "__main__":
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env.api", override=False)
     novos = garantir_usuarios_iniciais()
     print(f"Bootstrap concluído. Novos usuários criados: {len(novos)}")

@@ -1,160 +1,175 @@
-# Controle Semafórico Adaptativo — Flask, DAO, SQLite e Autenticação
+# Controle Semafórico Adaptativo — API REST, Controlador Simulado e Docker Compose
+
+**Disciplina:** `0323225 – Fundamentos de Software e Arquitetura` (EPUSP/PSI)
 
 **Integrantes:**
-- Júlio Cesar Braga Parro — NUSP: 16879560
-- Arthur Londero da Silva — NUSP: 16855595
-- Igor Generoso Souza — NUSP: 17071888
+- Júlio Cesar Braga Parro — NUSP: `16879560`
+- Arthur Londero da Silva — NUSP: `16855595`
+- Igor Generoso Souza — NUSP: `17071888`
 
-Projeto baseado no modelo em Python e SQLite. Utiliza `Cruzamento`, `Sensor`, `Leitura` e `Usuario`, classes DAO com SQL explícito, `BancoSQLite` Singleton (sem ORM) e controle de acesso em duas camadas (`X-API-Key` + HTTP Basic com RBAC).
+Sistema distribuído de telemetria e controle semafórico adaptativo composto por uma API REST em Flask servida com Gunicorn (`main:criar_app()`), um banco central PostgreSQL 17 em 3ª Forma Normal (3NF) acessado por SQL explícito parametrizado e um controlador simulado de borda com *store-and-forward* contínuo em SQLite, geração com Faker e cliente CLI HTTPie em Docker Compose.
 
-## Estrutura
+---
+
+## Estrutura do Repositório
 
 ```text
-.
-├── .env-example
+Trabalho-Pratico-Integracao-de-Sistemas/
+├── .env.api-example
+├── .env.controlador-example
+├── .env.db-example
+├── .gitattributes
 ├── .gitignore
-├── autenticacao.py
-├── COMANDOS_HTTPie.txt
-├── core
-│   ├── banco.py
-│   └── definitions.py
-├── criar_e_popular.sh
-├── data
-│   ├── criar_banco.py
-│   └── popular_banco.py
-├── main.py
-├── model
-│   ├── dao.py
-│   └── modelos.py
 ├── README.md
-├── requirements.txt
-└── rotas.py
+├── docker-compose.yml
+├── run.sh
+├── api/
+│   ├── .dockerignore
+│   ├── Dockerfile
+│   ├── autenticacao.py
+│   ├── entrypoint.sh
+│   ├── main.py
+│   ├── requirements.txt
+│   ├── rotas.py
+│   ├── core/
+│   │   ├── __init__.py
+│   │   ├── banco.py
+│   │   ├── bootstrap.py
+│   │   └── definitions.py
+│   └── model/
+│       ├── __init__.py
+│       ├── dao.py
+│       └── modelos.py
+├── controlador/
+│   ├── .dockerignore
+│   ├── Dockerfile
+│   ├── __init__.py
+│   ├── banco_local.py
+│   ├── cliente_httpie.py
+│   ├── gerador.py
+│   ├── main.py
+│   └── requirements.txt
+├── docs/
+│   ├── explicacao/
+│   │   └── arquitetura-e-decisoes.md
+│   ├── guias/
+│   │   ├── executar-testes.md
+│   │   └── operar-rbac-e-simular-falhas.md
+│   ├── referencia/
+│   │   ├── api-rest.md
+│   │   ├── banco-de-dados.md
+│   │   └── configuracao-e-ambiente.md
+│   └── tutoriais/
+│       └── primeiros-passos.md
+├── sql/
+│   ├── schema_postgres.sql
+│   └── schema_sqlite.sql
+└── tests/
+    ├── conftest.py
+    ├── test_api.py
+    ├── test_controlador.py
+    ├── test_e2e_docker.py
+    └── test_higiene.py
 ```
 
-## Evoluções em relação ao notebook e à proposta inicial
+---
 
-- **Porta local (`5000`):** adotada em substituição à `8080` do protótipo inicial para seguir o padrão do Flask e evitar conflitos com serviços locais.
-- **Localização estruturada:** a tabela `cruzamentos` foi decomposta em `via_principal` e `via_transversal` (com `localizacao` mantida como campo calculado nas respostas JSON e nas consultas `JOIN`). Assim, `POST /cruzamentos` e `PUT /cruzamentos/<id_cruzamento>` recebem `via_principal`, `via_transversal` e `tempo_ciclo`.
-- **Padronização de `estado_operacao`:** nos filtros dos Exemplos 4 e 9 (`GET /sensores?estado_operacao=Falha` e `GET /relatorios/sensores-ativos?estado_operacao=Ativo`), o parâmetro foi uniformizado com o nome da coluna no banco e do campo JSON (substituindo `?estado=`).
-- **Integridade no `DELETE /sensores/<id_sensor>` (Exemplo 12):** retorna `204 No Content` na exclusão bem-sucedida e `409 Conflict` caso o sensor possua leituras vinculadas (chaves estrangeiras ativas).
-- **Autoincremento no `POST /leituras` (Exemplo 11):** `id_leitura` é opcional no JSON de entrada; quando omitido, é gerado automaticamente pelo SQLite.
-- **Autenticação e controle de acesso (RBAC):** adicionada barreira global via cabeçalho `X-API-Key` (lida do `.env`) combinada com HTTP Basic (`Flask-HTTPAuth`) e tabela `usuarios` com senhas armazenadas via hash (`werkzeug.security`).
+## Tecnologias Utilizadas
 
-## Instalação e configuração
+- **Linguagem e runtime:** Python 3.12 (`python:3.12-slim`)
+- **API REST e WSGI:** `Flask==3.1.3`, `Flask-HTTPAuth==4.8.1`, `gunicorn==23.0.0` (`2 workers x 4 threads`, factory `main:criar_app()`), `python-dotenv==1.2.4`
+- **Banco central:** PostgreSQL 17 (`postgres:17-alpine`) e `psycopg2-binary==2.9.13` (`ThreadedConnectionPool(1, 10)`, SQL explícito sem ORM)
+- **Controlador de borda:** SQLite 3 (`PRAGMA foreign_keys = ON` e `journal_mode = WAL`), `Faker==40.69.0` (`pt_BR`), `httpie==3.2.4` e `setuptools==80.10.2`
+- **Infraestrutura e testes:** Docker Compose (`env_file:` isolado por serviço), `pytest` e `pytest-cov`
 
-Na raiz do projeto, com Python 3.10 ou superior:
+---
+
+## Pré-requisitos e Início Rápido
+
+- Docker com plugin `docker compose` e shell POSIX (`sh`) para executar `./run.sh`.
+- Em hosts Linux, confirme permissão de leitura (`chmod 644 sql/*.sql`), pois `./sql/schema_postgres.sql` e `./sql/schema_sqlite.sql` são montados com `:ro` e o serviço `controlador` executa com usuário não privilegiado (`USER app`).
+- Python 3.12+ e `httpie` local apenas se quiser rodar os testes ou executar chamadas diretas a partir do host.
+
+Copie os três modelos de ambiente na raiz do projeto (deixando opcionais em branco para usar os defaults internos do Docker):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+cp .env.db-example .env.db
+cp .env.api-example .env.api
+cp .env.controlador-example .env.controlador
 ```
 
-Crie o arquivo `.env` na raiz a partir do modelo `.env-example` e defina a chave da API (nunca versione o `.env`):
+O script `./run.sh` valida obrigatoriedade, regras de formato (bloqueando prefixo `pg_` em `POSTGRES_USER`, além de `:`, `/` e logins repetidos em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER`), exporta `API_PORT` se informada em `.env.api` e confere igualdade exata das 6 variáveis compartilhadas:
 
-```env
-API_KEY=sua-chave-aqui
-```
+| Variável compartilhada | Arquivos que devem coincidir |
+| :--- | :--- |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | `.env.db` e `.env.api` |
+| `API_KEY`, `PROVISIONADOR_USER`, `PROVISIONADOR_PASSWORD` | `.env.api` e `.env.controlador` |
 
-> Sem a variável `API_KEY` definida no `.env` (ou no ambiente), a aplicação recusa iniciar com `RuntimeError`.
+Defaults aplicados automaticamente quando variáveis opcionais ficam vazias nos `.env.*`: `POSTGRES_HOST=db`, `POSTGRES_PORT=5432`, `API_PORT=5000`, `FLASK_DEBUG=false`, `API_URL=http://api:5000`, `SQLITE_PATH=/data/controlador.db`, `CONTROLADOR_N_CRUZAMENTOS=5`, `CONTROLADOR_LEITURAS_INICIAIS=30`, `CONTROLADOR_INTERVALO_SEGUNDOS=10` (`0` executa modo lote único) e `CONTROLADOR_SEED` vazio.
 
-## Criar e popular o banco
-
-Execute o script que reúne as duas etapas:
+Para construir as imagens, subir os contêineres e acompanhar os logs:
 
 ```bash
-bash criar_e_popular.sh
+./run.sh -d
+docker compose ps
+docker compose logs -f --tail=40
 ```
 
-No Windows PowerShell:
+Ao rotacionar credenciais nos `.env.*` ou precisar recriar os bancos do zero, remova os volumes antes de subir novamente:
 
-```powershell
-$env:PYTHONPATH="."
-python data/criar_banco.py
-python data/popular_banco.py
+```bash
+docker compose down -v
 ```
 
-Ele cria as tabelas (`cruzamentos`, `sensores`, `leituras` e `usuarios`, com chaves estrangeiras ativas e restrições `CHECK`/`GLOB`) e popula a base inicial com semente `42`: `10` cruzamentos, `24` sensores (IDs a partir de `101`), `140` leituras e `12` usuários de demonstração (`admin`, `operador` e `controlador_1` a `controlador_10`). O script limpa os registros anteriores antes de reinserir, podendo ser executado novamente sem duplicar dados.
+---
 
-> Execute os comandos a partir da raiz do projeto, garantindo que ela esteja no `PYTHONPATH`.
+## Resumo da Modelagem 3NF e Segurança (RBAC)
 
-## Autenticação e autorização
-
-Todas as requisições exigem o cabeçalho `X-API-Key` com o valor configurado em `API_KEY` (retornando `401 Unauthorized` se ausente ou inválido). Exceto `GET /`, todas as rotas também exigem autenticação HTTP Basic (`Authorization: Basic ...`):
+- **Banco central (PostgreSQL, 8 tabelas em 3NF):** `tipos_medicao`, `tipos_sensores`, `estados_operacao`, `perfis_usuario`, `cruzamentos`, `sensores`, `leituras` (sem coluna `tipo_medicao`/`id_tipo_medicao`, eliminando dependência transitiva) e `usuarios`. As sementes de domínio são idempotentes (`ON CONFLICT DO NOTHING`) e as FKs usam `ON DELETE RESTRICT` (exceto `usuarios.id_cruzamento`, com `ON DELETE CASCADE`).
+- **Banco local do controlador (SQLite, 6 tabelas em 3NF):** `tipos_medicao_locais`, `tipos_sensores_locais`, `estados_operacao_locais`, `cruzamentos_locais`, `sensores_locais` e `leituras_locais` (também sem `tipo_medicao`), com `CHECK`s contra `NaN`/`Infinity`, barras `/` em `login_controlador` e datas impossíveis (`datetime(...) = ...`).
+- **Timestamps e integridade no SGBD:** `leituras.timestamp` é `TIMESTAMP NOT NULL` restrito à granularidade de segundo (`AAAA-MM-DD HH:MM:SS`) e formatado nas leituras/relatórios via `TO_CHAR(l.timestamp, 'YYYY-MM-DD HH24:MI:SS')`. Três triggers PL/pgSQL bloqueiam com `ERRCODE = '23514'` fluxo negativo (`validar_valor_leitura`), alteração de tipo em sensor com leituras (`bloquear_mudanca_tipo_sensor_com_leituras`) e incoerência entre perfil e `id_cruzamento` (`validar_usuario_perfil_cruzamento`).
+- **Autenticação em duas camadas:** cabeçalho global `X-API-Key` validado com `secrets.compare_digest` (única exceção em `GET /health`) e HTTP Basic com hash `pbkdf2:sha256:260000` (usando `HASH_FICTICIO` contra *timing attack*).
 
 | Perfil | Escopo | Permissões |
-| --- | --- | --- |
-| `admin` | Global (`id_cruzamento = NULL`) | CRUD completo em cruzamentos, sensores, leituras e todos os relatórios |
-| `operador` | Global (`id_cruzamento = NULL`) | Somente leitura (`GET`) em todas as rotas de consulta e relatórios; recebe `403` em escrita |
-| `controlador` | Restrito ao próprio `id_cruzamento` | Envia leituras (`POST /leituras`) e consulta dados/sensores/recentes apenas do próprio cruzamento; recebe `403` para outros cruzamentos ou rotas globais/administrativas |
+| :--- | :--- | :--- |
+| `admin` | Global | CRUD completo nas 28 rotas, relatórios `JOIN` e gestão de `/usuarios` (`409` na autoexclusão) |
+| `operador` | Global | Somente leitura (`GET`) em cruzamentos, sensores, leituras e relatórios (`403` em escritas e `/usuarios`) |
+| `provisionador` | Global | Cadastro inicial aditivo apenas em `POST /cruzamentos`, `POST /sensores` e `POST /usuarios` (`perfil="controlador"`) |
+| `controlador` | Próprio `id_cruzamento` | Consulta recursos do próprio cruzamento e envia `POST /leituras` sem `id_leitura` explícito (`403` fora do escopo) |
 
-**Credenciais de demonstração (criadas por `data/popular_banco.py`, apenas para fins demonstrativos):**
-- **Administrador:** login `admin`, senha `1234`
-- **Operador:** login `operador`, senha `1234`
-- **Controladores:** login e senha iguais a `controlador_<id_cruzamento>` (ex.: `controlador_1` / `controlador_1`)
+---
 
-## Executar a API
+## Exemplos Rápidos com HTTPie
+
+Assumindo variáveis carregadas de `.env.api` e `.env.controlador` na sessão atual:
 
 ```bash
-python main.py
+http GET http://127.0.0.1:5000/health
+http GET http://127.0.0.1:5000/ "X-API-Key: $API_KEY"
+http GET http://127.0.0.1:5000/cruzamentos "X-API-Key: $API_KEY" -a "$OPERADOR_USER:$OPERADOR_PASSWORD"
+http GET http://127.0.0.1:5000/relatorios/resumo-medicoes "X-API-Key: $API_KEY" -a "$OPERADOR_USER:$OPERADOR_PASSWORD"
+http POST http://127.0.0.1:5000/leituras "X-API-Key: $API_KEY" -a "controlador_1:$CONTROLADOR_PASSWORD" \
+  id_sensor:=1 tipo_medicao=Fluxo_Veiculos valor:=48.0 timestamp="2026-12-05 16:30:00"
 ```
 
-Por padrão, a aplicação fica disponível em [http://127.0.0.1:5000](http://127.0.0.1:5000).
-As configurações `NOME_BANCO`, `ARQUIVO_BANCO` e `DEBUG` estão em `core/definitions.py`.
+Para executar os testes automatizados offline (suíte completa detalhada nos guias):
 
-## Rotas
+```bash
+pytest -v
+```
 
-Todas as rotas abaixo exigem o cabeçalho `X-API-Key`.
+---
 
-### Geral
+## Documentação (`docs/`)
 
-| Método | URL | Perfis permitidos | Operação |
-| --- | --- | --- | --- |
-| GET | `/` | Qualquer cliente com API Key | Informações da API |
+A documentação técnica em `docs/` segue o modelo [Diátaxis](https://diataxis.fr/):
 
-### Cruzamentos
-
-| Método | URL | Perfis permitidos | Operação |
-| --- | --- | --- | --- |
-| GET | `/cruzamentos` | `admin`, `operador` | Listar cruzamentos (aceita `?localizacao=`) |
-| GET | `/cruzamentos/<id_cruzamento>` | `admin`, `operador`, `controlador` *(próprio)* | Consultar cruzamento |
-| POST | `/cruzamentos` | `admin` | Cadastrar cruzamento |
-| PUT | `/cruzamentos/<id_cruzamento>` | `admin` | Atualizar cruzamento e tempo de ciclo *(Exemplo 13)* |
-| DELETE | `/cruzamentos/<id_cruzamento>` | `admin` | Excluir cruzamento |
-
-### Sensores
-
-| Método | URL | Perfis permitidos | Operação |
-| --- | --- | --- | --- |
-| GET | `/sensores` | `admin`, `operador`, `controlador` *(próprio; `?estado_operacao=` bloqueado)* | Listar sensores (`?id_cruzamento=` *[Ex. 1]* ou `?estado_operacao=` *[Ex. 4]*) |
-| GET | `/sensores/<id_sensor>` | `admin`, `operador`, `controlador` *(próprio)* | Consultar sensor |
-| POST | `/sensores` | `admin` | Cadastrar sensor |
-| PUT | `/sensores/<id_sensor>` | `admin` | Atualizar sensor |
-| DELETE | `/sensores/<id_sensor>` | `admin` | Excluir sensor *(Exemplo 12)* |
-
-### Leituras e Consultas JOIN
-
-| Método | URL | Perfis permitidos | Operação |
-| --- | --- | --- | --- |
-| GET | `/leituras` | `admin`, `operador` | Listar leituras (aceita `?tipo_medicao=`) |
-| GET | `/leituras/<id_leitura>` | `admin`, `operador`, `controlador` *(próprio)* | Consultar leitura |
-| POST | `/leituras` | `admin`, `controlador` *(próprio)* | Cadastrar leitura *(Exemplo 11)* |
-| PUT | `/leituras/<id_leitura>` | `admin` | Atualizar leitura |
-| DELETE | `/leituras/<id_leitura>` | `admin` | Excluir leitura |
-| GET | `/leituras/top-temperaturas` | `admin`, `operador` | 5 maiores temperaturas registradas *(Exemplo 2)* |
-| GET | `/leituras/alertas` | `admin`, `operador` | Alertas críticos de temperatura (`?valor_minimo=`) *(Exemplo 5)* |
-| GET | `/leituras/alto-fluxo` | `admin`, `operador` | Registros de alto fluxo de pedestres (`?valor_minimo=`) *(Exemplo 6)* |
-| GET | `/leituras/recentes` | `admin`, `operador`, `controlador` *(próprio)* | Últimas 5 leituras de um cruzamento (`?id_cruzamento=`) *(Exemplo 10)* |
-
-### Relatórios
-
-| Método | URL | Perfis permitidos | Operação |
-| --- | --- | --- | --- |
-| GET | `/relatorios/media-veiculos` | `admin`, `operador` | Média do fluxo de veículos por cruzamento *(Exemplo 3)* |
-| GET | `/relatorios/resumo-medicoes` | `admin`, `operador` | Média e total de leituras por tipo de medição *(Exemplo 7)* |
-| GET | `/relatorios/pedestres-ciclo-longo` | `admin`, `operador` | Média de pedestres em ciclos longos (`?tempo_ciclo=`) *(Exemplo 8)* |
-| GET | `/relatorios/sensores-ativos` | `admin`, `operador` | Quantidade de sensores ativos por cruzamento (`?estado_operacao=`) *(Exemplo 9)* |
-
-## Exemplos de requisições
-
-Consulte o arquivo `COMANDOS_HTTPie.txt` para os exemplos de chamadas cobrindo CRUD, consultas `JOIN`, relatórios, erros de validação (`400`/`404`/`409`) e controle de acesso (`401`/`403`). HTTPie é opcional para o servidor.
+| Tipo | Documento | Finalidade |
+| :--- | :--- | :--- |
+| **Tutorial** | [docs/tutoriais/primeiros-passos.md](docs/tutoriais/primeiros-passos.md) | Passo a passo linear para configurar `.env.*`, subir o stack com `./run.sh`, observar a sincronização e consultar a API |
+| **Guia prático** | [docs/guias/executar-testes.md](docs/guias/executar-testes.md) | Execução dos testes offline, cobertura (`pytest-cov`), higiene, caos E2E e estresse concorrente (32 threads) |
+| **Guia prático** | [docs/guias/operar-rbac-e-simular-falhas.md](docs/guias/operar-rbac-e-simular-falhas.md) | Operação por perfil RBAC, simulação de queda/recuperação da API e verificação das triggers `23514` |
+| **Referência** | [docs/referencia/api-rest.md](docs/referencia/api-rest.md) | Especificação completa das 28 rotas, contratos JSON, limites de entrada e códigos HTTP |
+| **Referência** | [docs/referencia/banco-de-dados.md](docs/referencia/banco-de-dados.md) | Schemas 3NF PostgreSQL (8 tabelas) e SQLite (6 tabelas), FKs, `CHECK`s, triggers e índices |
+| **Referência** | [docs/referencia/configuracao-e-ambiente.md](docs/referencia/configuracao-e-ambiente.md) | Catálogo das 27 variáveis nos 3 `.env.*`, validações do `./run.sh`, rede, volumes e Gunicorn |
+| **Explicação** | [docs/explicacao/arquitetura-e-decisoes.md](docs/explicacao/arquitetura-e-decisoes.md) | Topologia Mermaid, motivação da 3NF, menor privilégio (`provisionador`), SQL explícito e *at-least-once* |

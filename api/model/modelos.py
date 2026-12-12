@@ -8,6 +8,8 @@ from core.definitions import (
     MAPA_SENSOR_MEDICAO,
     PERFIS_SEM_CRUZAMENTO,
     PERFIS_VALIDOS,
+    TAMANHO_MAX_LOGIN,
+    TAMANHO_MAX_TEXTO,
     TEMPO_CICLO_MAX,
     TEMPO_CICLO_MIN,
     TIPOS_MEDICAO_VALIDOS,
@@ -17,12 +19,19 @@ from core.definitions import (
 PADRAO_TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
 
 
-def _validar_texto_nao_vazio(valor, nome_campo):
+def _validar_texto_nao_vazio(valor, nome_campo, tamanho_max=TAMANHO_MAX_TEXTO):
     if not isinstance(valor, str) or not valor.strip():
         raise ValueError(f"{nome_campo} deve ser texto não vazio")
     if "\x00" in valor:
         raise ValueError(f"{nome_campo} contém caractere inválido")
-    return valor.strip()
+    try:
+        valor.encode("utf-8")
+    except UnicodeEncodeError as erro:
+        raise ValueError(f"{nome_campo} contém caractere Unicode inválido") from erro
+    limpo = valor.strip()
+    if len(limpo) > tamanho_max:
+        raise ValueError(f"{nome_campo} excede o limite de {tamanho_max} caracteres")
+    return limpo
 
 
 def _validar_timestamp(timestamp):
@@ -38,8 +47,7 @@ def _validar_timestamp(timestamp):
 
 
 class Cruzamento:
-    def __init__(self, id_cruzamento, via_principal, via_transversal,
-                 tempo_ciclo=60):
+    def __init__(self, id_cruzamento, via_principal, via_transversal, tempo_ciclo=60):
         if not eh_id_valido(id_cruzamento):
             raise ValueError("id_cruzamento deve ser inteiro positivo")
         self._id_cruzamento = id_cruzamento
@@ -50,7 +58,11 @@ class Cruzamento:
         self._via_principal = via_p
         self._via_transversal = via_t
         self.tempo_ciclo = tempo_ciclo
-        self.sensores = []
+        self._sensores = []
+
+    @property
+    def sensores(self):
+        return tuple(self._sensores)
 
     @property
     def id_cruzamento(self):
@@ -95,27 +107,23 @@ class Cruzamento:
     def adicionar_sensor(self, sensor):
         if not isinstance(sensor, Sensor):
             raise ValueError("sensor deve ser uma instância de Sensor")
-        if any(s.id_sensor == sensor.id_sensor for s in self.sensores):
+        if any(s.id_sensor == sensor.id_sensor for s in self._sensores):
             return False
         if sensor._cruzamento is not None and sensor._cruzamento is not self:
             sensor._cruzamento.remover_sensor(sensor.id_sensor)
-        self.sensores.append(sensor)
+        self._sensores.append(sensor)
         sensor._cruzamento = self
         return True
 
     def remover_sensor(self, id_sensor):
-        for sensor in self.sensores:
+        if not eh_id_valido(id_sensor):
+            return False
+        for idx, sensor in enumerate(self._sensores):
             if sensor.id_sensor == id_sensor:
-                self.sensores.remove(sensor)
+                self._sensores.pop(idx)
                 if sensor._cruzamento is self:
                     sensor._cruzamento = None
                 return True
-        return False
-
-    def atualizar_ciclo(self, novo_tempo):
-        if type(novo_tempo) is int and TEMPO_CICLO_MIN <= novo_tempo <= TEMPO_CICLO_MAX:
-            self.tempo_ciclo = novo_tempo
-            return True
         return False
 
     def to_dict(self):
@@ -136,15 +144,17 @@ class Cruzamento:
 
 
 class Sensor:
-    def __init__(self, id_sensor, tipo_sensor, estado_operacao="Ativo",
-                 cruzamento=None):
+    def __init__(self, id_sensor, tipo_sensor, estado_operacao="Ativo", cruzamento=None, operante=None):
         if not eh_id_valido(id_sensor):
             raise ValueError("id_sensor deve ser inteiro positivo")
         if not isinstance(tipo_sensor, str) or tipo_sensor not in MAPA_SENSOR_MEDICAO:
             raise ValueError("tipo_sensor inválido")
         self._id_sensor = id_sensor
         self._tipo_sensor = tipo_sensor
+        self._operante = None
         self.estado_operacao = estado_operacao
+        if operante is not None:
+            self._operante = bool(operante)
         self._cruzamento = None
         self.cruzamento = cruzamento
 
@@ -158,10 +168,11 @@ class Sensor:
             raise ValueError("cruzamento deve ser uma instância de Cruzamento ou None")
         if self._cruzamento is novo_cruzamento:
             return
-        if novo_cruzamento is not None and any(s.id_sensor == self.id_sensor for s in novo_cruzamento.sensores):
+        if novo_cruzamento is not None and any(s.id_sensor == self.id_sensor for s in novo_cruzamento._sensores):
             raise ValueError(f"Cruzamento #{novo_cruzamento.id_cruzamento} já possui sensor #{self.id_sensor}")
         if self._cruzamento is not None:
             self._cruzamento.remover_sensor(self.id_sensor)
+            self._cruzamento = None
         if novo_cruzamento is not None:
             novo_cruzamento.adicionar_sensor(self)
 
@@ -182,13 +193,13 @@ class Sensor:
         if not isinstance(valor, str) or valor not in ESTADOS_VALIDOS:
             raise ValueError("estado_operacao deve ser Ativo, Manutencao ou Falha")
         self._estado_operacao = valor
+        self._operante = None
 
     @property
     def operante(self):
+        if self._operante is not None:
+            return self._operante
         return self.estado_operacao == "Ativo"
-
-    def gerar_leitura(self, id_leitura, tipo_medicao, valor, timestamp):
-        return Leitura(id_leitura=id_leitura, sensor=self, tipo_medicao=tipo_medicao, valor=valor, timestamp=timestamp)
 
     def to_dict(self):
         id_cruz = self.cruzamento.id_cruzamento if self.cruzamento else None
@@ -209,7 +220,7 @@ class Sensor:
 
 
 class Leitura:
-    def __init__(self, id_leitura, sensor, tipo_medicao, valor, timestamp):
+    def __init__(self, id_leitura, sensor, tipo_medicao, valor, timestamp, limiar_alerta=None):
         if id_leitura is not None and not eh_id_valido(id_leitura):
             raise ValueError("id_leitura deve ser inteiro positivo")
         if not isinstance(sensor, Sensor):
@@ -222,8 +233,16 @@ class Leitura:
         self._id_leitura = id_leitura
         self._sensor = sensor
         self._tipo_medicao = tipo_medicao
+        self._limiar_alerta = float(limiar_alerta) if (type(limiar_alerta) in (int, float) and math.isfinite(limiar_alerta)) else None
         self.valor = valor
         self.timestamp = timestamp
+
+    def definir_id(self, id_leitura):
+        if self._id_leitura is not None:
+            raise ValueError("id_leitura já definido")
+        if not eh_id_valido(id_leitura):
+            raise ValueError("id_leitura deve ser inteiro positivo")
+        self._id_leitura = id_leitura
 
     @property
     def id_leitura(self):
@@ -253,6 +272,8 @@ class Leitura:
             raise ValueError("valor deve ser numérico finito")
         if self._tipo_medicao in ("Fluxo_Veiculos", "Fluxo_Pedestres") and valor_float < 0:
             raise ValueError("valor de fluxo não pode ser negativo")
+        if valor_float == 0.0:
+            valor_float = 0.0
         self._valor = valor_float
 
     @property
@@ -265,17 +286,8 @@ class Leitura:
 
     @property
     def alerta_critico(self):
-        limiar = LIMIARES_ALERTA_CRITICO.get(self._tipo_medicao)
+        limiar = self._limiar_alerta if self._limiar_alerta is not None else LIMIARES_ALERTA_CRITICO.get(self._tipo_medicao)
         return limiar is not None and self._valor >= limiar
-
-    def resumo(self):
-        status = "CRÍTICO" if self.alerta_critico else "NORMAL"
-        local = self.sensor.cruzamento.localizacao if self.sensor.cruzamento else "Sem local"
-        return (
-            f"[{self.timestamp}] {local} | "
-            f"Sensor {self.sensor.tipo_sensor} (#{self.sensor.id_sensor}) -> "
-            f"{self.tipo_medicao}: {self.valor} ({status})"
-        )
 
     def to_dict(self):
         return {
@@ -302,13 +314,13 @@ class Usuario:
             raise ValueError("controlador deve ter id_cruzamento inteiro e positivo")
         if perfil in PERFIS_SEM_CRUZAMENTO and id_cruzamento is not None:
             raise ValueError("não deve informar id_cruzamento para esse tipo de perfil")
-        login_limpo = _validar_texto_nao_vazio(login, "login")
+        login_limpo = _validar_texto_nao_vazio(login, "login", tamanho_max=TAMANHO_MAX_LOGIN)
         if ":" in login_limpo:
             raise ValueError("login não pode conter ':'")
         if "/" in login_limpo or any(ord(c) < 32 or ord(c) == 127 for c in login_limpo):
             raise ValueError("login contém caractere inválido")
         self._login = login_limpo
-        self._senha_hash = _validar_texto_nao_vazio(senha_hash, "senha_hash")
+        self._senha_hash = _validar_texto_nao_vazio(senha_hash, "senha_hash", tamanho_max=512)
         self._perfil = perfil
         self._id_cruzamento = id_cruzamento
 
