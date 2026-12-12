@@ -123,6 +123,8 @@ set -a
 set +a
 ```
 
+> Se alguma senha contiver metacaracteres de shell (`$`, `&`, `;` ou espaços), envolva o valor em aspas simples (`'...'`) antes de carregar com `. ./.env.*`.
+
 Se o seu sistema operacional usa proxy HTTP para saída externa, defina antes das chamadas locais:
 
 ```bash

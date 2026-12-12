@@ -153,8 +153,13 @@ def _arquivos_docs():
 
 def test_finais_de_linha_lf_estrito():
     alvos = [
+        REPO_ROOT / ".gitattributes",
         REPO_ROOT / "run.sh",
         REPO_ROOT / "api" / "entrypoint.sh",
+        REPO_ROOT / "api" / "Dockerfile",
+        REPO_ROOT / "api" / "requirements.txt",
+        REPO_ROOT / "controlador" / "Dockerfile",
+        REPO_ROOT / "controlador" / "requirements.txt",
         REPO_ROOT / "docker-compose.yml",
         REPO_ROOT / "README.md",
         *_arquivos_docs(),

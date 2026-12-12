@@ -14,6 +14,8 @@ set +a
 export NO_PROXY=127.0.0.1,localhost
 ```
 
+> Se alguma senha contiver metacaracteres de shell (`$`, `&`, `;` ou espaços), envolva o valor em aspas simples (`'...'`) antes de carregar com `. ./.env.*`.
+
 ---
 
 ## Verificar o comportamento de cada perfil RBAC

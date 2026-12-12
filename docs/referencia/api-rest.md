@@ -75,7 +75,7 @@ Especificação completa dos endpoints, cabeçalhos de autenticação, contratos
 | `GET` | `/relatorios/media-veiculos` | `admin`, `operador` | `?tipo_medicao=Fluxo_Veiculos` (default); outros tipos retornam `400` | `200`, `400`, `401`, `403`, `404` |
 | `GET` | `/relatorios/resumo-medicoes` | `admin`, `operador` | Contagem e média (`ROUND(AVG(...::numeric), 2)`) agrupadas por `tipo_medicao` | `200`, `401`, `403`, `404` |
 | `GET` | `/relatorios/pedestres-ciclo-longo` | `admin`, `operador` | Requer `?tempo_ciclo=` inteiro positivo; `?tipo_medicao=Fluxo_Pedestres` (default) | `200`, `400`, `401`, `403`, `404` |
-| `GET` | `/relatorios/sensores-ativos` | `admin`, `operador` | `?estado_operacao=Ativo` (default); outros valores retornam `400` | `200`, `401`, `403`, `404` |
+| `GET` | `/relatorios/sensores-ativos` | `admin`, `operador` | `?estado_operacao=Ativo` (default); outros valores retornam `400` | `200`, `400`, `401`, `403`, `404` |
 
 ### Usuários (3)
 

@@ -5,7 +5,8 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 CR="$(printf '\r')"
-WS="$(printf ' \t')"
+TAB="$(printf '\t')"
+WS=" $TAB"
 BOM="$(printf '\357\273\277')"
 
 ler_var_env() {
@@ -28,14 +29,42 @@ ler_var_env() {
         [ "$_chave" = "$_alvo" ] || continue
         _valor="${_sem_esp#*=}"
         _valor="${_valor#"${_valor%%[!$WS]*}"}"
-        case "$_valor" in
-            \"*\") _valor="${_valor#\"}"; _valor="${_valor%\"}" ;;
-            \'*\') _valor="${_valor#\'}"; _valor="${_valor%\'}" ;;
+        _valor_trim="${_valor%"${_valor##*[!$WS]}"}"
+        case "$_valor_trim" in
+            \"*\"*)
+                _resto="${_valor_trim#\"}"
+                _pos="${_resto#*\"}"
+                _pos_trim="${_pos#"${_pos%%[!$WS]*}"}"
+                if [ -z "$_pos_trim" ] || [ "${_pos_trim#\#}" != "$_pos_trim" ]; then
+                    _valor="${_resto%%\"*}"
+                else
+                    case "$_valor_trim" in
+                        \"*\") _valor="${_valor_trim#\"}"; _valor="${_valor%\"}" ;;
+                        *) _valor="$_valor_trim" ;;
+                    esac
+                fi
+                ;;
+            \'*\'*)
+                _resto="${_valor_trim#\'}"
+                _pos="${_resto#*\'}"
+                _pos_trim="${_pos#"${_pos%%[!$WS]*}"}"
+                if [ -z "$_pos_trim" ] || [ "${_pos_trim#\#}" != "$_pos_trim" ]; then
+                    _valor="${_resto%%\'*}"
+                else
+                    case "$_valor_trim" in
+                        \'*\') _valor="${_valor_trim#\'}"; _valor="${_valor%\'}" ;;
+                        *) _valor="$_valor_trim" ;;
+                    esac
+                fi
+                ;;
             *)
-                case "$_valor" in
-                    *" #"*) _valor="${_valor%% #*}" ;;
+                case "$_valor_trim" in
+                    *" #"*) _valor_trim="${_valor_trim%% #*}" ;;
                 esac
-                _valor="${_valor%"${_valor##*[!$WS]}"}"
+                case "$_valor_trim" in
+                    *"$TAB#"*) _valor_trim="${_valor_trim%%"$TAB#"*}" ;;
+                esac
+                _valor="${_valor_trim%"${_valor_trim##*[!$WS]}"}"
                 ;;
         esac
         _encontrado=0
