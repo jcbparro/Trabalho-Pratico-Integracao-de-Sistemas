@@ -1,13 +1,13 @@
-# Controle Semafórico Adaptativo — API REST, Controlador Simulado e Docker Compose
+# Controle Semafórico Adaptativo: API REST, Controlador Simulado e Docker Compose
 
 **Disciplina:** `0323225 – Fundamentos de Software e Arquitetura` (EPUSP/PSI)
 
 **Integrantes:**
-- Júlio Cesar Braga Parro — NUSP: `16879560`
-- Arthur Londero da Silva — NUSP: `16855595`
-- Igor Generoso Souza — NUSP: `17071888`
+- Júlio Cesar Braga Parro (NUSP: `16879560`)
+- Arthur Londero da Silva (NUSP: `16855595`)
+- Igor Generoso Souza (NUSP: `17071888`)
 
-Sistema distribuído de telemetria e controle semafórico adaptativo composto por uma API REST em Flask servida com Gunicorn (`main:criar_app()`), um banco central PostgreSQL 17 em 3ª Forma Normal (3NF) acessado por SQL explícito parametrizado e um controlador simulado de borda com *store-and-forward* contínuo em SQLite, geração com Faker e cliente CLI HTTPie em Docker Compose.
+Este sistema de software monitora cruzamentos viários com ciclos semafóricos de 15 s a 180 s. Um controlador simulado de borda gera telemetria de sensores de fluxo de veículos (`Camera_Veiculos`), fluxo de pedestres (`Camera_Pedestres`) e temperatura (`Sensor_Temperatura`) com Faker e persiste a fila localmente em SQLite (*store-and-forward*). O envio contínuo ocorre via CLI HTTPie para uma API REST em Flask servida com Gunicorn (`main:criar_app()`), protegida por `X-API-Key` e HTTP Basic com RBAC. A API grava os registros em PostgreSQL 17 em 3ª Forma Normal (3NF) com SQL explícito parametrizado e expõe relatórios analíticos via consultas `JOIN`, com todos os serviços orquestrados em Docker Compose.
 
 ---
 
@@ -98,7 +98,7 @@ cp .env.api-example .env.api
 cp .env.controlador-example .env.controlador
 ```
 
-O script `./run.sh` valida obrigatoriedade, regras de formato (bloqueando prefixo `pg_` em `POSTGRES_USER`, além de `:`, `/`, prefixo `controlador_` e logins repetidos em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER`), exporta `API_PORT` se informada em `.env.api` e confere igualdade exata das 6 variáveis compartilhadas:
+O script `./run.sh` valida obrigatoriedade, bloqueia valores com `$` fora de aspas simples e verifica regras de formato (sem prefixo `pg_` em `POSTGRES_USER`, e sem `:`, `/`, prefixo `controlador_` ou logins repetidos em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER`), exporta `API_PORT` se informada em `.env.api` e confere igualdade exata das 6 variáveis compartilhadas:
 
 | Variável compartilhada | Arquivos que devem coincidir |
 | :--- | :--- |
@@ -132,7 +132,7 @@ docker compose down -v
 
 | Perfil | Escopo | Permissões |
 | :--- | :--- | :--- |
-| `admin` | Global | CRUD completo nas 28 rotas, relatórios `JOIN` e gestão de `/usuarios` (`409` na autoexclusão) |
+| `admin` | Global | Acesso completo às 28 rotas (CRUD, relatórios `JOIN` e gestão de `/usuarios`; `409` na autoexclusão) |
 | `operador` | Global | Somente leitura (`GET`) em cruzamentos, sensores, leituras e relatórios (`403` em escritas e `/usuarios`) |
 | `provisionador` | Global | Cadastro inicial aditivo apenas em `POST /cruzamentos`, `POST /sensores` e `POST /usuarios` (`perfil="controlador"`) |
 | `controlador` | Próprio `id_cruzamento` | Consulta recursos do próprio cruzamento e envia `POST /leituras` sem `id_leitura` explícito (`403` fora do escopo) |
@@ -141,18 +141,30 @@ docker compose down -v
 
 ## Exemplos Rápidos com HTTPie
 
-Assumindo variáveis carregadas de `.env.api` e `.env.controlador` na sessão atual:
+Carregue as variáveis de `.env.api` e `.env.controlador` na sessão atual do shell POSIX (sem conflito, pois as 3 variáveis compartilhadas são validadas como idênticas pelo `./run.sh`; valores com `$` ou metacaracteres de shell devem ficar entre aspas simples `'...'`):
+
+```bash
+set -a
+. ./.env.api
+. ./.env.controlador
+set +a
+```
+
+Com o stack sincronizado (`./run.sh -d`):
 
 ```bash
 http GET http://127.0.0.1:5000/health
 http GET http://127.0.0.1:5000/ "X-API-Key: $API_KEY"
-http GET http://127.0.0.1:5000/cruzamentos "X-API-Key: $API_KEY" -a "$OPERADOR_USER:$OPERADOR_PASSWORD"
-http GET http://127.0.0.1:5000/relatorios/resumo-medicoes "X-API-Key: $API_KEY" -a "$OPERADOR_USER:$OPERADOR_PASSWORD"
-http POST http://127.0.0.1:5000/leituras "X-API-Key: $API_KEY" -a "controlador_1:$CONTROLADOR_PASSWORD" \
+http -a "$OPERADOR_USER:$OPERADOR_PASSWORD" GET http://127.0.0.1:5000/cruzamentos "X-API-Key: $API_KEY"
+http -a "$OPERADOR_USER:$OPERADOR_PASSWORD" GET "http://127.0.0.1:5000/sensores?estado_operacao=Falha" "X-API-Key: $API_KEY"
+http -a "$OPERADOR_USER:$OPERADOR_PASSWORD" GET http://127.0.0.1:5000/relatorios/resumo-medicoes "X-API-Key: $API_KEY"
+http -a "controlador_1:$CONTROLADOR_PASSWORD" POST http://127.0.0.1:5000/leituras "X-API-Key: $API_KEY" \
   id_sensor:=1 tipo_medicao=Fluxo_Veiculos valor:=48.0 timestamp="2026-12-05 16:30:00"
+http -a "$ADMIN_USER:$ADMIN_PASSWORD" PUT http://127.0.0.1:5000/cruzamentos/1 "X-API-Key: $API_KEY" \
+  via_principal="Av. Paulista" via_transversal="Rua Augusta" tempo_ciclo:=105
 ```
 
-Para executar os testes automatizados offline (suíte completa detalhada nos guias):
+Para executar os testes automatizados offline e de higiene (29 testes; suíte completa com E2E detalhada nos guias):
 
 ```bash
 pytest -v
