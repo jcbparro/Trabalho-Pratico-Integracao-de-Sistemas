@@ -86,7 +86,7 @@ Trabalho-Pratico-Integracao-de-Sistemas/
 
 ## Pré-requisitos e Início Rápido
 
-- Docker com plugin `docker compose` e shell POSIX (`sh`) para executar `./run.sh`.
+- Docker em execução (com o **Docker Desktop** aberto e inicializado no Windows/macOS), plugin `docker compose` e shell POSIX (`sh`) para executar `./run.sh` (no Windows, use Git Bash ou WSL).
 - Em hosts Linux, confirme permissão de leitura (`chmod 644 sql/*.sql`), pois `./sql/schema_postgres.sql` e `./sql/schema_sqlite.sql` são montados com `:ro` e o serviço `controlador` executa com usuário não privilegiado (`USER app`).
 - Python 3.12+ e `httpie` local apenas se quiser rodar os testes ou executar chamadas diretas a partir do host.
 
@@ -107,10 +107,18 @@ O script `./run.sh` valida obrigatoriedade, bloqueia valores com `$` fora de asp
 
 Defaults aplicados automaticamente quando variáveis opcionais ficam vazias nos `.env.*`: `POSTGRES_HOST=db`, `POSTGRES_PORT=5432`, `API_PORT=5000`, `FLASK_DEBUG=false`, `API_URL=http://api:5000`, `SQLITE_PATH=/data/controlador.db`, `CONTROLADOR_N_CRUZAMENTOS=5`, `CONTROLADOR_LEITURAS_INICIAIS=30`, `CONTROLADOR_INTERVALO_SEGUNDOS=10` (`0` executa modo lote único) e `CONTROLADOR_SEED` vazio.
 
-Para construir as imagens, subir os contêineres e acompanhar os logs:
+Para construir as imagens, subir os contêineres e acompanhar os logs (Linux, macOS, Git Bash ou WSL):
 
 ```bash
 ./run.sh -d
+docker compose ps
+docker compose logs -f --tail=40
+```
+
+No **Windows PowerShell**, não execute `./run.sh` diretamente (o PowerShell não interpreta scripts `.sh` no mesmo terminal). Use `bash ./run.sh -d` (caso `bash` do Git Bash ou WSL com integração Docker esteja no `PATH`) ou abra o **Git Bash** na raiz do projeto e rode `./run.sh -d`:
+
+```powershell
+bash ./run.sh -d
 docker compose ps
 docker compose logs -f --tail=40
 ```
