@@ -33,6 +33,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+    stop_grace_period: 35s
     restart: unless-stopped
 
   controlador:

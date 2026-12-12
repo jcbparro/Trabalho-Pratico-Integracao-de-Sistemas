@@ -7,8 +7,8 @@ import pytest
 import core.banco as banco_api
 import core.bootstrap as bootstrap_api
 import main as api_main
-from core.definitions import ID_INT_MAX
-from model.dao import SensorDAO
+from core.definitions import ID_INT_MAX, TAMANHO_MAX_SENHA
+from model.dao import LeituraDAO, SensorDAO
 from model.modelos import Cruzamento, Leitura, Sensor
 from tests.conftest import API_KEY_TESTE, _FakeIntegrityError, auth_headers
 
@@ -625,3 +625,330 @@ def test_hardening_red_team_inputs_hostis_e_idor(client, cenario_populado, db_me
     db_memoria.commit()
     leituras_temp = client.get("/leituras?tipo_medicao=Temperatura", headers=adm).get_json()
     assert all(item["alerta_critico"] is True for item in leituras_temp)
+
+
+def test_bootstrap_rejeita_senha_longa_caracteres_invalidos_e_prefixo_controlador(monkeypatch):
+    env_base = {
+        "ADMIN_USER": "adm_ok",
+        "ADMIN_PASSWORD": "a" * TAMANHO_MAX_SENHA,
+        "OPERADOR_USER": "opr_ok",
+        "OPERADOR_PASSWORD": "opr_password_ok",
+        "PROVISIONADOR_USER": "prv_ok",
+        "PROVISIONADOR_PASSWORD": "prv_password_ok",
+    }
+    monkeypatch.setattr(bootstrap_api.os, "environ", dict(env_base))
+    assert bootstrap_api._ler_credencial("ADMIN_USER", "ADMIN_PASSWORD") == ("adm_ok", "a" * TAMANHO_MAX_SENHA)
+
+    env_longa = {**env_base, "ADMIN_PASSWORD": "a" * (TAMANHO_MAX_SENHA + 1)}
+    monkeypatch.setattr(bootstrap_api.os, "environ", env_longa)
+    with pytest.raises(RuntimeError, match=str(TAMANHO_MAX_SENHA)):
+        bootstrap_api.garantir_usuarios_iniciais()
+
+    for invalido in ("abc\x00def", "abc\rdef", "abc\ndef"):
+        monkeypatch.setattr(bootstrap_api.os, "environ", {**env_base, "OPERADOR_PASSWORD": invalido})
+        with pytest.raises(RuntimeError, match="inválido"):
+            bootstrap_api.garantir_usuarios_iniciais()
+
+        monkeypatch.setattr(bootstrap_api.os, "environ", {**env_base, "ADMIN_USER": f"adm{invalido}"})
+        with pytest.raises(RuntimeError, match="inválido"):
+            bootstrap_api.garantir_usuarios_iniciais()
+
+    for var_usuario in ("ADMIN_USER", "OPERADOR_USER", "PROVISIONADOR_USER"):
+        monkeypatch.setattr(bootstrap_api.os, "environ", {**env_base, var_usuario: "controlador_1"})
+        with pytest.raises(RuntimeError, match="controlador_"):
+            bootstrap_api.garantir_usuarios_iniciais()
+
+
+def test_pool_fake_banco_dreno_devolucao_e_sessao(monkeypatch, api_app):
+    from psycopg2.extensions import TRANSACTION_STATUS_IDLE, TRANSACTION_STATUS_INTRANS
+
+    class _FakeInfo:
+        def __init__(self, status=TRANSACTION_STATUS_IDLE):
+            self.transaction_status = status
+
+    class _FakeCursorPool:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def execute(self, sql):
+            self.conn.consultas.append(sql)
+            if self.conn.falhar_select:
+                raise psycopg2.OperationalError("conexao encerrada pelo servidor")
+
+        def fetchone(self):
+            return (1,)
+
+    class _FakeConnPool:
+        def __init__(self, falhar_select=False, status=TRANSACTION_STATUS_IDLE, falhar_rollback=False, falhar_close=False, closed=False):
+            self.falhar_select = falhar_select
+            self.info = _FakeInfo(status)
+            self.falhar_rollback = falhar_rollback
+            self.falhar_close = falhar_close
+            self.closed = closed
+            self.consultas = []
+            self.rollbacks = 0
+            self.closes = 0
+
+        def cursor(self):
+            return _FakeCursorPool(self)
+
+        def rollback(self):
+            self.rollbacks += 1
+            if self.falhar_rollback:
+                raise psycopg2.OperationalError("falha no rollback")
+            self.info.transaction_status = TRANSACTION_STATUS_IDLE
+
+        def close(self):
+            self.closes += 1
+            if self.falhar_close:
+                raise psycopg2.OperationalError("falha no close")
+            self.closed = True
+
+    class _FakePool:
+        def __init__(self, conexoes, maxconn=4, falhar_put_em=None):
+            self.maxconn = maxconn
+            self._fila = list(conexoes)
+            self.devolvidas = []
+            self.closed_all = False
+            self._falhar_put_em = set(falhar_put_em or ())
+
+        def getconn(self):
+            return self._fila.pop(0)
+
+        def putconn(self, conn, close=False):
+            self.devolvidas.append((conn, close))
+            if close:
+                conn.closed = True
+            if conn in self._falhar_put_em:
+                raise psycopg2.OperationalError("falha no putconn")
+
+        def closeall(self):
+            self.closed_all = True
+
+    monkeypatch.setattr(banco_api, "_provedor_teste", None)
+    monkeypatch.setattr(banco_api, "_pool", None)
+
+    # Criacao preguicosa do pool e fechamento via fechar_pool
+    pool_instancias = []
+
+    def _criar_pool_fake(minconn, maxconn, **kwargs):
+        assert (minconn, maxconn) == (1, 10)
+        assert kwargs["dbname"] == "semaforos_tst"
+        p = _FakePool([], maxconn=maxconn)
+        pool_instancias.append(p)
+        return p
+
+    monkeypatch.setenv("POSTGRES_DB", "semaforos_tst")
+    monkeypatch.setenv("POSTGRES_USER", "usr_tst")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pwd_tst")
+    monkeypatch.setattr(banco_api, "ThreadedConnectionPool", _criar_pool_fake)
+    pool_criado = banco_api._obter_pool()
+    assert pool_criado is pool_instancias[0]
+    assert banco_api._obter_pool() is pool_criado
+    banco_api.fechar_pool()
+    assert pool_criado.closed_all is True
+    assert banco_api._pool is None
+
+    # Drena mais de 2 conexoes mortas (>2) ate obter uma saudavel
+    mortas = [_FakeConnPool(falhar_select=True) for _ in range(3)]
+    saudavel = _FakeConnPool()
+    pool_dreno = _FakePool([*mortas, saudavel], maxconn=4, falhar_put_em={mortas[1]})
+    monkeypatch.setattr(banco_api, "_pool", pool_dreno)
+
+    obtida = banco_api._obter_conexao_saudavel()
+    assert obtida is saudavel
+    assert saudavel.consultas == ["SELECT 1"]
+    assert saudavel.rollbacks == 1
+    assert [(c, f) for c, f in pool_dreno.devolvidas] == [(m, True) for m in mortas]
+
+    # Falha definitiva apos drenar pool.maxconn + 1 conexoes mortas
+    todas_mortas = [_FakeConnPool(falhar_select=True) for _ in range(4)]
+    pool_morto = _FakePool(todas_mortas, maxconn=3)
+    monkeypatch.setattr(banco_api, "_pool", pool_morto)
+    with pytest.raises(psycopg2.OperationalError):
+        banco_api._obter_conexao_saudavel()
+    assert len(pool_morto.devolvidas) == 4
+    assert all(fechada is True for _, fechada in pool_morto.devolvidas)
+
+    # verificar_conexao sem SELECT 1 redundante em producao e False em erro
+    conn_health = _FakeConnPool()
+    pool_health = _FakePool([conn_health], maxconn=2)
+    monkeypatch.setattr(banco_api, "_pool", pool_health)
+    assert banco_api.verificar_conexao() is True
+    assert conn_health.consultas == ["SELECT 1"]
+    assert pool_health.devolvidas == [(conn_health, False)]
+
+    pool_health_erro = _FakePool([_FakeConnPool(falhar_select=True) for _ in range(3)], maxconn=2)
+    monkeypatch.setattr(banco_api, "_pool", pool_health_erro)
+    assert banco_api.verificar_conexao() is False
+
+    # _devolver_conexao com None, sem pool e com rollback/close/erro
+    banco_api._devolver_conexao(None)
+    monkeypatch.setattr(banco_api, "_pool", None)
+    conn_avulsa = _FakeConnPool()
+    banco_api._devolver_conexao(conn_avulsa)
+    assert conn_avulsa.closes == 1
+
+    conn_avulsa_erro = _FakeConnPool(falhar_close=True)
+    banco_api._devolver_conexao(conn_avulsa_erro)
+    assert conn_avulsa_erro.closes == 1
+
+    conn_idle = _FakeConnPool(status=TRANSACTION_STATUS_IDLE)
+    conn_intrans = _FakeConnPool(status=TRANSACTION_STATUS_INTRANS)
+    conn_rb_erro = _FakeConnPool(status=TRANSACTION_STATUS_INTRANS, falhar_rollback=True)
+    conn_fechada = _FakeConnPool(closed=True)
+    conn_put_erro = _FakeConnPool(status=TRANSACTION_STATUS_IDLE)
+    pool_dev = _FakePool([], maxconn=5, falhar_put_em={conn_put_erro})
+    monkeypatch.setattr(banco_api, "_pool", pool_dev)
+
+    banco_api._devolver_conexao(conn_idle)
+    banco_api._devolver_conexao(conn_intrans)
+    banco_api._devolver_conexao(conn_rb_erro)
+    banco_api._devolver_conexao(conn_fechada)
+    banco_api._devolver_conexao(conn_put_erro)
+    assert conn_idle.rollbacks == 0
+    assert conn_intrans.rollbacks == 1
+    assert conn_rb_erro.rollbacks == 1
+    assert conn_fechada.rollbacks == 0
+    assert pool_dev.devolvidas == [
+        (conn_idle, False),
+        (conn_intrans, False),
+        (conn_rb_erro, True),
+        (conn_fechada, True),
+        (conn_put_erro, False),
+    ]
+
+    # sessao_banco (normal e com excecao/rollback) e obter_conexao fora/dentro de contexto
+    with pytest.raises(RuntimeError, match="sessao_banco"):
+        banco_api.obter_conexao()
+
+    conn_ctx_ok = _FakeConnPool()
+    conn_ctx_exc = _FakeConnPool()
+    conn_ctx_rb_err = _FakeConnPool()
+    pool_ctx = _FakePool([conn_ctx_ok, conn_ctx_exc, conn_ctx_rb_err], maxconn=3)
+    monkeypatch.setattr(banco_api, "_pool", pool_ctx)
+
+    with banco_api.sessao_banco() as c_ativa:
+        assert c_ativa is conn_ctx_ok
+        assert banco_api.obter_conexao() is conn_ctx_ok
+
+    with pytest.raises(ValueError, match="boom"):
+        with banco_api.sessao_banco() as c_err:
+            c_err.info.transaction_status = TRANSACTION_STATUS_INTRANS
+            raise ValueError("boom")
+    assert conn_ctx_exc.rollbacks == 2
+
+    with pytest.raises(ValueError, match="boom2"):
+        with banco_api.sessao_banco() as c_rb:
+            c_rb.falhar_rollback = True
+            c_rb.info.transaction_status = TRANSACTION_STATUS_INTRANS
+            raise ValueError("boom2")
+    assert pool_ctx.devolvidas[-1] == (conn_ctx_rb_err, True)
+
+    # obter_conexao e fechar_conexao_requisicao dentro de app_context (incluindo reconexao)
+    conn_req1 = _FakeConnPool()
+    conn_req2 = _FakeConnPool()
+    pool_req = _FakePool([conn_req1, conn_req2], maxconn=2)
+    monkeypatch.setattr(banco_api, "_pool", pool_req)
+    with api_app.app_context():
+        assert banco_api.obter_conexao() is conn_req1
+        assert banco_api.obter_conexao() is conn_req1
+        conn_req1.closed = True
+        assert banco_api.obter_conexao() is conn_req2
+        banco_api.fechar_conexao_requisicao()
+    assert pool_req.devolvidas == [(conn_req1, True), (conn_req2, False)]
+
+    # sessao_banco com provedor de teste revertendo transacao em excecao
+    conn_tst = _FakeConnPool(falhar_rollback=True)
+    monkeypatch.setattr(banco_api, "_provedor_teste", lambda: conn_tst)
+    with pytest.raises(RuntimeError, match="erro_teste"):
+        with banco_api.sessao_banco():
+            raise RuntimeError("erro_teste")
+    assert conn_tst.rollbacks == 1
+
+
+def test_atualizar_leitura_trava_sensor_e_rotas_validacao(client, cenario_populado, monkeypatch):
+    adm = auth_headers(*cenario_populado["admin"])
+    opr = auth_headers(*cenario_populado["operador"])
+
+    # PUT /leituras/<id> busca sensor com travar=True uma unica vez e repassa para _validar_leitura
+    chamadas_buscar = []
+    buscar_original = SensorDAO.buscar
+
+    def _espiao_buscar(self, id_sensor, travar=False):
+        chamadas_buscar.append((id_sensor, travar))
+        return buscar_original(self, id_sensor, travar=travar)
+
+    monkeypatch.setattr(SensorDAO, "buscar", _espiao_buscar)
+    resp_put = client.put(
+        "/leituras/1",
+        json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 48.0, "timestamp": "2026-12-01 11:30:00"},
+        headers=adm,
+    )
+    assert resp_put.status_code == 200
+    assert chamadas_buscar == [(1, True)]
+
+    chamadas_buscar.clear()
+    resp_sem_sensor = client.put(
+        "/leituras/1",
+        json={"id_sensor": 9999, "tipo_medicao": "Fluxo_Veiculos", "valor": 10.0, "timestamp": "2026-12-01 11:31:00"},
+        headers=adm,
+    )
+    assert resp_sem_sensor.status_code == 400
+    assert chamadas_buscar == [(9999, True)]
+
+    monkeypatch.setattr(SensorDAO, "buscar", buscar_original)
+    assert client.put("/leituras/1", data="nao-json", content_type="application/json", headers=adm).status_code == 400
+
+    monkeypatch.setattr(LeituraDAO, "atualizar", lambda _s, _l: (_ for _ in ()).throw(_FakeIntegrityError("chk", pgcode="23514")))
+    assert client.put(
+        "/leituras/1",
+        json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 10.0, "timestamp": "2026-12-01 11:32:00"},
+        headers=adm,
+    ).status_code == 400
+
+    monkeypatch.setattr(LeituraDAO, "atualizar", lambda _s, _l: (_ for _ in ()).throw(_FakeIntegrityError("fk", pgcode="23503")))
+    assert client.put(
+        "/leituras/1",
+        json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 10.0, "timestamp": "2026-12-01 11:33:00"},
+        headers=adm,
+    ).status_code == 400
+
+    monkeypatch.setattr(LeituraDAO, "atualizar", lambda _s, _l: 0)
+    assert client.put(
+        "/leituras/1",
+        json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 10.0, "timestamp": "2026-12-01 11:34:00"},
+        headers=adm,
+    ).status_code == 404
+
+    # Cobertura de validacoes e filtros de rotas REST
+    assert client.get("/rota-inexistente", headers=adm).status_code == 404
+    assert client.patch("/cruzamentos", headers=adm).status_code == 405
+    assert client.get("/cruzamentos", headers=opr).status_code == 200
+    assert client.get("/cruzamentos/9999", headers=opr).status_code == 404
+    assert client.get("/sensores", headers=opr).status_code == 200
+    assert client.get("/sensores?id_cruzamento=9999", headers=opr).status_code == 404
+    assert client.get("/sensores?estado_operacao=Invalido", headers=opr).status_code == 400
+    assert client.get("/leituras?tipo_medicao=Invalido", headers=opr).status_code == 400
+    assert client.get("/leituras/top-temperaturas?tipo_medicao=Fluxo_Veiculos", headers=opr).status_code == 400
+    assert client.get("/leituras/alertas?valor_minimo=abc", headers=opr).status_code == 400
+    assert client.get("/leituras/alertas?valor_minimo=9999", headers=opr).status_code == 404
+    assert client.get("/leituras/alto-fluxo?valor_minimo=-1", headers=opr).status_code == 400
+    assert client.get("/leituras/alto-fluxo?valor_minimo=9999", headers=opr).status_code == 404
+    assert client.get("/leituras/recentes?id_cruzamento=abc", headers=opr).status_code == 400
+    assert client.get("/leituras/recentes?id_cruzamento=9999", headers=opr).status_code == 404
+    assert client.get("/relatorios/media-veiculos?tipo_medicao=Temperatura", headers=opr).status_code == 400
+    assert client.get("/relatorios/pedestres-ciclo-longo?tempo_ciclo=9999", headers=opr).status_code == 404
+    assert client.get("/relatorios/sensores-ativos?estado_operacao=Falha", headers=opr).status_code == 400
+    assert client.delete("/cruzamentos/9999", headers=adm).status_code == 404
+    assert client.delete("/sensores/9999", headers=adm).status_code == 404
+    assert client.delete("/leituras/9999", headers=adm).status_code == 404
+    assert client.post("/sensores", json={"id_sensor": 80, "id_cruzamento": 9999, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"}, headers=adm).status_code == 400
+    assert client.post("/usuarios", json={"login": "u_longo", "senha": "x" * (TAMANHO_MAX_SENHA + 1), "perfil": "operador"}, headers=adm).status_code == 400
+    assert client.post("/usuarios", json={"login": "ctrl_sem_cruz", "senha": "segredo_ok", "perfil": "controlador", "id_cruzamento": 9999}, headers=adm).status_code == 400

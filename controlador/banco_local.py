@@ -212,7 +212,7 @@ class BancoLocal:
           AND c.sincronizado = 1
           AND (
               l.ultimo_status_http IS NULL
-              OR l.ultimo_status_http NOT IN (400, 404, 409)
+              OR NOT (l.ultimo_status_http BETWEEN 400 AND 499 AND l.ultimo_status_http NOT IN (401, 403, 408, 429))
               OR l.tentativas < 3
           )
         ORDER BY l.id_local ASC

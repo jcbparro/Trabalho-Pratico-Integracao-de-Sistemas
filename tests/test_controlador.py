@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from controlador.banco_local import BancoLocal
+from controlador.banco_local import BancoLocal, resolver_caminho_schema
 from controlador.cliente_httpie import ClienteHTTPie, FILTRO_WARNING_PKG, RespostaHTTP
 from controlador.gerador import GeradorTelemetria
 import controlador.main as ctrl_main
@@ -394,3 +394,178 @@ def test_orquestracao_store_and_forward_lote_e_continuo(tmp_path):
         seed=5,
     )
     assert ctrl_main.executar(config=cfg_cont, cliente=_ClienteContinuo(), evento_parada=evento, instalar_sinais=False) == 0
+
+
+def test_quarentena_4xx_permanente_e_bordas_banco_local(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        resolver_caminho_schema(tmp_path / "inexistente.sql")
+
+    db_path = tmp_path / "quarentena.db"
+    with BancoLocal(db_path) as banco:
+        gerador = GeradorTelemetria(seed=9)
+        cruzamentos = gerador.gerar_cruzamentos(1)
+        sensores = gerador.gerar_sensores(cruzamentos)
+        banco.salvar_topologia_inicial(cruzamentos, sensores, [])
+        banco.marcar_cruzamento_sincronizado(1)
+        banco.marcar_sensor_sincronizado(1)
+
+        id_422 = banco.inserir_leitura(1, 15.0, "2026-12-01 11:00:00")
+        id_413 = banco.inserir_leitura(1, 16.0, "2026-12-01 11:01:00")
+        id_retentaveis = {}
+        for idx, status in enumerate((401, 403, 408, 429, 503, None), start=2):
+            id_retentaveis[status] = banco.inserir_leitura(1, 20.0 + idx, f"2026-12-01 11:0{idx}:00")
+
+        assert len(banco.listar_leituras_pendentes(limite=1)) == 1
+
+        # Erros 4xx permanentes (422 e 413) entram em quarentena na 3a falha
+        for _ in range(2):
+            banco.registrar_falha_leitura(id_422, status_http=422, erro="entidade improcessavel")
+            banco.registrar_falha_leitura(id_413, status_http=413, erro="payload grande")
+        pendentes_2 = {item["id_local"] for item in banco.listar_leituras_pendentes()}
+        assert id_422 in pendentes_2 and id_413 in pendentes_2
+
+        banco.registrar_falha_leitura(id_422, status_http=422, erro="entidade improcessavel")
+        banco.registrar_falha_leitura(id_413, status_http=413, erro="payload grande")
+        for status, id_local in id_retentaveis.items():
+            for _ in range(4):
+                banco.registrar_falha_leitura(id_local, status_http=status, erro="transitorio")
+
+        pendentes_finais = {item["id_local"] for item in banco.listar_leituras_pendentes()}
+        assert id_422 not in pendentes_finais
+        assert id_413 not in pendentes_finais
+        assert set(id_retentaveis.values()).issubset(pendentes_finais)
+
+        with pytest.raises(ValueError):
+            banco.marcar_leitura_enviada(id_422, 0)
+
+        # Fallback de listar_sensores_para_geracao quando nenhum sensor esta operante
+        banco.conexao.execute("UPDATE sensores_locais SET id_estado_operacao = 3")
+        banco.conexao.commit()
+        assert len(banco.listar_sensores_para_geracao()) == 3
+
+
+def test_validacoes_config_sincronizacao_e_cliente_httpie(tmp_path, monkeypatch):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
+    env_ok = {
+        "API_URL": "http://api:5000",
+        "API_KEY": "chave-local",
+        "PROVISIONADOR_USER": "prov",
+        "PROVISIONADOR_PASSWORD": "p_pass",
+        "CONTROLADOR_PASSWORD": "c_pass",
+    }
+
+    for var, valor in (
+        ("API_KEY", "chave\ninvalida"),
+        ("PROVISIONADOR_PASSWORD", "senha\ninvalida"),
+        ("CONTROLADOR_N_CRUZAMENTOS", "abc"),
+        ("CONTROLADOR_N_CRUZAMENTOS", "0"),
+        ("CONTROLADOR_N_CRUZAMENTOS", "999999999"),
+        ("CONTROLADOR_INTERVALO_SEGUNDOS", "abc"),
+        ("CONTROLADOR_INTERVALO_SEGUNDOS", "-1"),
+        ("CONTROLADOR_INTERVALO_SEGUNDOS", "nan"),
+        ("CONTROLADOR_SEED", "abc"),
+        ("API_KEY", "chave\x00nul"),
+        ("SQLITE_PATH", "/tmp/a\x00b.db"),
+    ):
+        monkeypatch.setattr(ctrl_main.os, "environ", {**env_ok, var: valor})
+        with pytest.raises(RuntimeError):
+            ctrl_main.carregar_configuracao()
+
+    # aguardar_api: sucesso apos retentativa, esgotamento e parada imediata
+    evento_parado = threading.Event()
+    evento_parado.set()
+    assert ctrl_main.aguardar_api(_ClienteFalso("offline"), evento_parado, max_tentativas=2, intervalo=0.0) is False
+    assert ctrl_main.aguardar_api(_ClienteFalso("offline"), threading.Event(), max_tentativas=2, intervalo=0.0) is False
+
+    # sincronizar_topologia tratando falhas nao fatais (400) e fatais (503)
+    cfg = ctrl_main.ConfiguracaoControlador(
+        api_url="http://api:5000",
+        api_key="chave-local",
+        sqlite_path=str(tmp_path / "sinc.db"),
+        provisionador_user="prov",
+        provisionador_password="p_pass",
+        controlador_password="c_pass",
+        n_cruzamentos=1,
+        leituras_iniciais=0,
+        intervalo_segundos=0.0,
+        seed=3,
+    )
+
+    class _ClienteFalhasTopologia(_ClienteFalso):
+        def __init__(self, st_cruz=201, st_usr=201, st_sens=201):
+            super().__init__()
+            self.st_cruz = st_cruz
+            self.st_usr = st_usr
+            self.st_sens = st_sens
+
+        def criar_cruzamento(self, cruzamento, usuario, senha):
+            return RespostaHTTP(self.st_cruz, None, "erro cruz")
+
+        def criar_usuario_controlador(self, login, senha_ctrl, id_cruzamento, usuario, senha):
+            return RespostaHTTP(self.st_usr, None, "erro usr")
+
+        def criar_sensor(self, sensor, usuario, senha):
+            return RespostaHTTP(self.st_sens, None, "erro sens")
+
+    with BancoLocal(cfg.sqlite_path) as banco:
+        ctrl_main.preparar_dados_locais(banco, GeradorTelemetria(seed=3), cfg)
+        assert ctrl_main.sincronizar_topologia(banco, _ClienteFalhasTopologia(st_cruz=400), cfg) == {"cruzamentos": 0, "sensores": 0}
+        assert ctrl_main.sincronizar_topologia(banco, _ClienteFalhasTopologia(st_cruz=503), cfg) == {"cruzamentos": 0, "sensores": 0}
+        assert ctrl_main.sincronizar_topologia(banco, _ClienteFalhasTopologia(st_usr=400), cfg) == {"cruzamentos": 0, "sensores": 0}
+        assert ctrl_main.sincronizar_topologia(banco, _ClienteFalhasTopologia(st_usr=503), cfg) == {"cruzamentos": 0, "sensores": 0}
+        assert ctrl_main.sincronizar_topologia(banco, _ClienteFalhasTopologia(st_sens=400), cfg) == {"cruzamentos": 1, "sensores": 0}
+        assert ctrl_main.sincronizar_topologia(banco, _ClienteFalhasTopologia(st_sens=503), cfg) == {"cruzamentos": 0, "sensores": 0}
+
+    # Validacoes e erros do ClienteHTTPie
+    with pytest.raises(ValueError):
+        ClienteHTTPie("ftp://api:5000", "chave")
+    with pytest.raises(ValueError):
+        ClienteHTTPie("http://api:5000", "chave\ninvalida")
+    with pytest.raises(ValueError):
+        ClienteHTTPie("http://api:5000", "chave", timeout=0)
+
+    cliente = ClienteHTTPie("http://api:5000", "chave-teste")
+    with pytest.raises(ValueError):
+        cliente._requisitar("GET", "/", usuario="u:invalido", senha="ok")
+    with pytest.raises(ValueError):
+        cliente._requisitar("GET", "/", usuario="u", senha="s\ninvalida")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="HTTP/1.1 422 Unprocessable Entity\r\n\r\n{\"erro\": \"invalido\"}",
+            stderr="",
+        ),
+    )
+    resp_cruz = cliente.criar_cruzamento(
+        {"id_cruzamento": 1, "via_principal": "Av. A", "via_transversal": "Rua B", "tempo_ciclo": 60},
+        "prov",
+        "pwd",
+    )
+    assert resp_cruz.status == 422 and resp_cruz.erro == "invalido"
+    resp_sens = cliente.criar_sensor(
+        {"id_sensor": 1, "id_cruzamento": 1, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"},
+        "prov",
+        "pwd",
+    )
+    assert resp_sens.status == 422
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="HTTP/1.1 500 Err\r\n\r\nnao-json", stderr=""),
+    )
+    assert cliente.verificar_saude() == RespostaHTTP(500, None, "HTTP 500")
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="HTTP/invalido\r\n\r\n", stderr=""),
+    )
+    assert cliente.verificar_saude().status is None
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(OSError("falha so")))
+    assert "falha so" in cliente.verificar_saude().erro

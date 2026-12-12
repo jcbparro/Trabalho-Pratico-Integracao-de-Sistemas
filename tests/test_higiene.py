@@ -135,6 +135,7 @@ def test_isolamento_servicos_docker_compose_e_dockerignores():
 
     assert "ports:" not in bloco_db
     assert "127.0.0.1:${API_PORT:-5000}:5000" in bloco_api
+    assert "stop_grace_period: 35s" in bloco_api
     for prefixo in ("POSTGRES_", "ADMIN_", "OPERADOR_"):
         assert prefixo not in bloco_ctrl
 
@@ -186,3 +187,12 @@ def test_estilo_e_ausencia_credenciais_hardcoded():
         texto_md = caminho_md.read_text(encoding="utf-8")
         assert not re.search(r"={4,}", texto_md), f"Bloco decorativo encontrado em {caminho_md}"
         assert not padrao_md_1234.search(texto_md), f"Senha hardcoded encontrada em {caminho_md}"
+
+
+def test_regras_run_sh_e_referencia_ambiente():
+    run_sh = (REPO_ROOT / "run.sh").read_text(encoding="utf-8")
+    assert "*'$'*)" in run_sh
+    assert "controlador_*)" in run_sh
+    ref_env = (REPO_ROOT / "docs" / "referencia" / "configuracao-e-ambiente.md").read_text(encoding="utf-8")
+    assert "aspas simples" in ref_env
+    assert "stop_grace_period: 35s" in ref_env

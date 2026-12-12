@@ -9,6 +9,51 @@ TAB="$(printf '\t')"
 WS=" $TAB"
 BOM="$(printf '\357\273\277')"
 
+_analisar_valor_env() {
+    _bruto="$1"
+    _valor="${_bruto#"${_bruto%%[!$WS]*}"}"
+    _valor_trim="${_valor%"${_valor##*[!$WS]}"}"
+    _aspas_simples=0
+    case "$_valor_trim" in
+        \"*\"*)
+            _resto="${_valor_trim#\"}"
+            _pos="${_resto#*\"}"
+            _pos_trim="${_pos#"${_pos%%[!$WS]*}"}"
+            if [ -z "$_pos_trim" ] || [ "${_pos_trim#\#}" != "$_pos_trim" ]; then
+                _valor="${_resto%%\"*}"
+            else
+                case "$_valor_trim" in
+                    \"*\") _valor="${_valor_trim#\"}"; _valor="${_valor%\"}" ;;
+                    *) _valor="$_valor_trim" ;;
+                esac
+            fi
+            ;;
+        \'*\'*)
+            _resto="${_valor_trim#\'}"
+            _pos="${_resto#*\'}"
+            _pos_trim="${_pos#"${_pos%%[!$WS]*}"}"
+            if [ -z "$_pos_trim" ] || [ "${_pos_trim#\#}" != "$_pos_trim" ]; then
+                _valor="${_resto%%\'*}"
+                _aspas_simples=1
+            else
+                case "$_valor_trim" in
+                    \'*\') _valor="${_valor_trim#\'}"; _valor="${_valor%\'}" ;;
+                    *) _valor="$_valor_trim" ;;
+                esac
+            fi
+            ;;
+        *)
+            case "$_valor_trim" in
+                *" #"*) _valor_trim="${_valor_trim%% #*}" ;;
+            esac
+            case "$_valor_trim" in
+                *"$TAB#"*) _valor_trim="${_valor_trim%%"$TAB#"*}" ;;
+            esac
+            _valor="${_valor_trim%"${_valor_trim##*[!$WS]}"}"
+            ;;
+    esac
+}
+
 ler_var_env() {
     _arquivo="$1"
     _alvo="$2"
@@ -27,46 +72,15 @@ ler_var_env() {
         _chave="${_sem_esp%%=*}"
         _chave="${_chave%"${_chave##*[!$WS]}"}"
         [ "$_chave" = "$_alvo" ] || continue
-        _valor="${_sem_esp#*=}"
-        _valor="${_valor#"${_valor%%[!$WS]*}"}"
-        _valor_trim="${_valor%"${_valor##*[!$WS]}"}"
-        case "$_valor_trim" in
-            \"*\"*)
-                _resto="${_valor_trim#\"}"
-                _pos="${_resto#*\"}"
-                _pos_trim="${_pos#"${_pos%%[!$WS]*}"}"
-                if [ -z "$_pos_trim" ] || [ "${_pos_trim#\#}" != "$_pos_trim" ]; then
-                    _valor="${_resto%%\"*}"
-                else
-                    case "$_valor_trim" in
-                        \"*\") _valor="${_valor_trim#\"}"; _valor="${_valor%\"}" ;;
-                        *) _valor="$_valor_trim" ;;
-                    esac
-                fi
-                ;;
-            \'*\'*)
-                _resto="${_valor_trim#\'}"
-                _pos="${_resto#*\'}"
-                _pos_trim="${_pos#"${_pos%%[!$WS]*}"}"
-                if [ -z "$_pos_trim" ] || [ "${_pos_trim#\#}" != "$_pos_trim" ]; then
-                    _valor="${_resto%%\'*}"
-                else
-                    case "$_valor_trim" in
-                        \'*\') _valor="${_valor_trim#\'}"; _valor="${_valor%\'}" ;;
-                        *) _valor="$_valor_trim" ;;
-                    esac
-                fi
-                ;;
-            *)
-                case "$_valor_trim" in
-                    *" #"*) _valor_trim="${_valor_trim%% #*}" ;;
-                esac
-                case "$_valor_trim" in
-                    *"$TAB#"*) _valor_trim="${_valor_trim%%"$TAB#"*}" ;;
-                esac
-                _valor="${_valor_trim%"${_valor_trim##*[!$WS]}"}"
-                ;;
-        esac
+        _analisar_valor_env "${_sem_esp#*=}"
+        if [ "$_aspas_simples" -eq 0 ]; then
+            case "$_valor" in
+                *'$'*)
+                    echo "Erro: variável '$_alvo' em $_arquivo contém '\$' fora de aspas simples." >&2
+                    return 2
+                    ;;
+            esac
+        fi
         _encontrado=0
         _resultado="$_valor"
     done < "$_arquivo"
@@ -75,10 +89,40 @@ ler_var_env() {
     printf '%s' "$_resultado"
 }
 
+validar_cifrao_env() {
+    _arquivo="$1"
+    while IFS= read -r _linha || [ -n "$_linha" ]; do
+        _linha="${_linha%"$CR"}"
+        _linha="${_linha#"$BOM"}"
+        _sem_esp="${_linha#"${_linha%%[!$WS]*}"}"
+        case "$_sem_esp" in
+            ""|"#"*) continue ;;
+            *=*) ;;
+            *) continue ;;
+        esac
+        _chave="${_sem_esp%%=*}"
+        _chave="${_chave%"${_chave##*[!$WS]}"}"
+        _analisar_valor_env "${_sem_esp#*=}"
+        if [ "$_aspas_simples" -eq 0 ]; then
+            case "$_valor" in
+                *'$'*)
+                    echo "Erro: variável '$_chave' em $_arquivo contém '\$' fora de aspas simples." >&2
+                    exit 1
+                    ;;
+            esac
+        fi
+    done < "$_arquivo"
+}
+
 exigir_var() {
     _arquivo="$1"
     _var="$2"
-    if ! _val="$(ler_var_env "$_arquivo" "$_var")" || [ -z "${_val#"${_val%%[!$WS]*}"}" ]; then
+    _rc=0
+    _val="$(ler_var_env "$_arquivo" "$_var")" || _rc=$?
+    if [ "$_rc" -eq 2 ]; then
+        exit 1
+    fi
+    if [ "$_rc" -ne 0 ] || [ -z "${_val#"${_val%%[!$WS]*}"}" ]; then
         echo "Erro: defina a variável obrigatória $_var em $_arquivo." >&2
         exit 1
     fi
@@ -102,6 +146,7 @@ for _arquivo in .env.db .env.api .env.controlador; do
         echo "Crie-o a partir do modelo: cp ${_arquivo}-example $_arquivo" >&2
         exit 1
     fi
+    validar_cifrao_env "$_arquivo"
 done
 
 for _var in POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD; do
@@ -136,9 +181,14 @@ _adm_u="$(ler_var_env ".env.api" "ADMIN_USER")"
 _opr_u="$(ler_var_env ".env.api" "OPERADOR_USER")"
 _prv_u="$(ler_var_env ".env.api" "PROVISIONADOR_USER")"
 for _login in "$_adm_u" "$_opr_u" "$_prv_u"; do
-    case "$_login" in
+    _login_trim="${_login#"${_login%%[!$WS]*}"}"
+    case "$_login_trim" in
         *:*|*/*)
             echo "Erro: logins iniciais em .env.api não podem conter ':' ou '/'." >&2
+            exit 1
+            ;;
+        controlador_*)
+            echo "Erro: logins iniciais em .env.api não podem iniciar com 'controlador_'." >&2
             exit 1
             ;;
     esac
@@ -148,7 +198,12 @@ if [ "$_adm_u" = "$_opr_u" ] || [ "$_adm_u" = "$_prv_u" ] || [ "$_opr_u" = "$_pr
     exit 1
 fi
 
-if _api_port="$(ler_var_env ".env.api" "API_PORT")"; then
+_rc_port=0
+_api_port="$(ler_var_env ".env.api" "API_PORT")" || _rc_port=$?
+if [ "$_rc_port" -eq 2 ]; then
+    exit 1
+fi
+if [ "$_rc_port" -eq 0 ]; then
     _api_port="${_api_port#"${_api_port%%[!$WS]*}"}"
     _api_port="${_api_port%"${_api_port##*[!$WS]}"}"
     if [ -n "$_api_port" ]; then

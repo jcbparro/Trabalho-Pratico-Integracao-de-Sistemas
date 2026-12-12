@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash
 
 from core.banco import sessao_banco
-from core.definitions import METODO_HASH_SENHA
+from core.definitions import METODO_HASH_SENHA, TAMANHO_MAX_SENHA
 from model.dao import UsuarioDAO
 from model.modelos import Usuario
 
@@ -18,10 +18,19 @@ CONTAS_INICIAIS = (
 
 
 def _ler_credencial(var_usuario, var_senha):
-    login = os.environ.get(var_usuario, "").strip()
+    bruto_usuario = os.environ.get(var_usuario, "")
+    login = bruto_usuario.strip()
     senha = os.environ.get(var_senha, "")
     if not login or not senha.strip():
         raise RuntimeError(f"Defina {var_usuario} e {var_senha} no arquivo .env.api.")
+    if any(ch in bruto_usuario for ch in ("\x00", "\r", "\n")):
+        raise RuntimeError(f"{var_usuario} contém caractere inválido.")
+    if login.startswith("controlador_"):
+        raise RuntimeError(f"{var_usuario} não pode iniciar com 'controlador_'.")
+    if any(ch in senha for ch in ("\x00", "\r", "\n")):
+        raise RuntimeError(f"{var_senha} contém caractere inválido.")
+    if len(senha) > TAMANHO_MAX_SENHA:
+        raise RuntimeError(f"{var_senha} excede o limite de {TAMANHO_MAX_SENHA} caracteres.")
     return login, senha
 
 

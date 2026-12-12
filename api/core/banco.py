@@ -85,7 +85,8 @@ def _devolver_conexao(conexao):
 
 def _obter_conexao_saudavel():
     pool = _obter_pool()
-    for tentativa in range(2):
+    max_tentativas = pool.maxconn + 1
+    for tentativa in range(max_tentativas):
         conexao = pool.getconn()
         try:
             with conexao.cursor() as cursor:
@@ -99,7 +100,7 @@ def _obter_conexao_saudavel():
                 pool.putconn(conexao, close=True)
             except psycopg2.Error as erro_put:
                 logger.warning("Falha ao descartar conexão obsoleta: %s", erro_put)
-            if tentativa == 1:
+            if tentativa == max_tentativas - 1:
                 raise
 
 
@@ -166,9 +167,11 @@ def sessao_banco():
 def verificar_conexao():
     try:
         with sessao_banco() as conexao:
-            with conexao.cursor() as cursor:
-                cursor.execute("SELECT 1")
-                cursor.fetchone()
+            # Em produção o checkout já executa SELECT 1 em _obter_conexao_saudavel
+            if _provedor_teste is not None:
+                with conexao.cursor() as cursor:
+                    cursor.execute("SELECT 1")
+                    cursor.fetchone()
         return True
     except (psycopg2.Error, RuntimeError, OSError):
         return False

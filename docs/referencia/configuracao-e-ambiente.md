@@ -28,12 +28,12 @@ Cada serviço do `docker-compose.yml` recebe exclusivamente o seu próprio `env_
 | `API_KEY` | Sim | — | Chave global `X-API-Key`; deve coincidir com `.env.controlador` |
 | `API_PORT` | Não | `5000` | Inteiro `1..65535` exportado pelo `./run.sh` para publicação `127.0.0.1:${API_PORT:-5000}:5000` |
 | `FLASK_DEBUG` | Não | `false` | Usada apenas em execução direta `python api/main.py` (`1`, `true`, `sim`, `yes`) |
-| `ADMIN_USER` | Sim | — | Login inicial `admin` (sem `:`, `/`, controle ou repetição entre perfis iniciais) |
-| `ADMIN_PASSWORD` | Sim | — | Senha inicial `admin` (até 256 caracteres, sem `\x00`) |
-| `OPERADOR_USER` | Sim | — | Login inicial `operador` (sem `:`, `/`, controle ou repetição) |
-| `OPERADOR_PASSWORD` | Sim | — | Senha inicial `operador` |
-| `PROVISIONADOR_USER` | Sim | — | Login inicial `provisionador`; deve coincidir com `.env.controlador` |
-| `PROVISIONADOR_PASSWORD` | Sim | — | Senha inicial `provisionador`; deve coincidir com `.env.controlador` |
+| `ADMIN_USER` | Sim | — | Login inicial `admin` (sem `:`, `/`, controle, prefixo `controlador_` ou repetição entre perfis iniciais) |
+| `ADMIN_PASSWORD` | Sim | — | Senha inicial `admin` (até 256 caracteres, sem `\x00`, `\r` ou `\n`) |
+| `OPERADOR_USER` | Sim | — | Login inicial `operador` (sem `:`, `/`, controle, prefixo `controlador_` ou repetição) |
+| `OPERADOR_PASSWORD` | Sim | — | Senha inicial `operador` (até 256 caracteres, sem `\x00`, `\r` ou `\n`) |
+| `PROVISIONADOR_USER` | Sim | — | Login inicial `provisionador` (sem prefixo `controlador_`); deve coincidir com `.env.controlador` |
+| `PROVISIONADOR_PASSWORD` | Sim | — | Senha inicial `provisionador` (até 256 caracteres, sem `\x00`, `\r` ou `\n`); deve coincidir com `.env.controlador` |
 
 ### 3. `.env.controlador` (10 variáveis — serviço `controlador`)
 
@@ -69,12 +69,13 @@ Cada serviço do `docker-compose.yml` recebe exclusivamente o seu próprio `env_
 
 1. Verifica existência dos 3 arquivos `.env.db`, `.env.api` e `.env.controlador` na raiz.
 2. Analisa cada `.env.*` removendo BOM UTF-8, `\r`, aspas envolvendo valores e comentários inline (` #`) fora de aspas, preservando espaços em valores entre aspas.
-3. Exige preenchimento não vazio das 3 variáveis de `.env.db`, 10 obrigatórias de `.env.api` e 4 obrigatórias de `.env.controlador`.
-4. Garante igualdade exata das 6 variáveis compartilhadas sem imprimir nenhum valor no terminal.
-5. Rejeita `POSTGRES_USER` iniciado por `pg_`.
-6. Rejeita `:` ou `/` em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER` e exige que os três logins sejam distintos entre si.
-7. Se `API_PORT` estiver preenchida em `.env.api`, normaliza zeros à esquerda, valida intervalo `1..65535` e exporta `API_PORT` para o processo `docker compose up --build`.
-8. Verifica disponibilidade do plugin `docker compose` antes do `exec`.
+3. Rejeita valores contendo `$` fora de aspas simples (`'...'`) para evitar divergência de interpolação entre o `run.sh` e o `env_file:` do Docker Compose.
+4. Exige preenchimento não vazio das 3 variáveis de `.env.db`, 10 obrigatórias de `.env.api` e 4 obrigatórias de `.env.controlador`.
+5. Garante igualdade exata das 6 variáveis compartilhadas sem imprimir nenhum valor no terminal.
+6. Rejeita `POSTGRES_USER` iniciado por `pg_`.
+7. Rejeita `:`, `/` ou prefixo `controlador_` em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER` e exige que os três logins sejam distintos entre si.
+8. Se `API_PORT` estiver preenchida em `.env.api`, normaliza zeros à esquerda, valida intervalo `1..65535` e exporta `API_PORT` para o processo `docker compose up --build`.
+9. Verifica disponibilidade do plugin `docker compose` antes do `exec`.
 
 ---
 
@@ -83,7 +84,7 @@ Cada serviço do `docker-compose.yml` recebe exclusivamente o seu próprio `env_
 | Serviço | Imagem / Build | Usuário | Rede e Portas | Volumes / Mounts `:ro` | Saúde / Reinício |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `db` | `postgres:17-alpine` | Padrão `postgres` | `rede_semaforos` (sem porta no host) | `postgres_data:/var/lib/postgresql/data`, `./sql/schema_postgres.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro` | `pg_isready -h 127.0.0.1` (`5s`, `retries: 10`), `unless-stopped` |
-| `api` | `./api` (`python:3.12-slim`) | `app` (non-root) | `rede_semaforos`, `127.0.0.1:${API_PORT:-5000}:5000` | Nenhum volume persistente | `GET http://127.0.0.1:5000/health` (`5s`, `retries: 10`), `unless-stopped` |
+| `api` | `./api` (`python:3.12-slim`) | `app` (non-root) | `rede_semaforos`, `127.0.0.1:${API_PORT:-5000}:5000` | Nenhum volume persistente | `GET http://127.0.0.1:5000/health` (`5s`, `retries: 10`), `stop_grace_period: 35s`, `unless-stopped` |
 | `controlador` | `./controlador` (`python:3.12-slim`) | `app` (non-root) | `rede_semaforos` | `controlador_data:/data`, `./sql/schema_sqlite.sql:/app/sql/schema_sqlite.sql:ro` | `depends_on: api (healthy)`, `stop_grace_period: 20s`, `on-failure:5` |
 
 - **Execução WSGI da API (`api/entrypoint.sh`):** executa `python -m core.bootstrap` uma única vez antes do servidor HTTP e sobe `gunicorn --bind 0.0.0.0:5000 --workers 2 --threads 4 "main:criar_app()"`, com `ThreadedConnectionPool(1, 10)` por worker em `api/core/banco.py`.

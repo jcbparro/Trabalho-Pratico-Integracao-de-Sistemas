@@ -458,7 +458,11 @@ def criar_leitura():
 def atualizar_leitura(id_leitura):
     if not eh_id_valido(id_leitura) or LeituraDAO().buscar(id_leitura) is None:
         return {"erro": "Leitura não encontrada"}, 404
-    leitura, erro = _validar_leitura(_ler_json(), id_url=id_leitura)
+    dados = _ler_json()
+    sensor = _NAO_BUSCADO
+    if isinstance(dados, dict) and eh_id_valido(dados.get("id_sensor")):
+        sensor = SensorDAO().buscar(dados["id_sensor"], travar=True)
+    leitura, erro = _validar_leitura(dados, id_url=id_leitura, sensor=sensor)
     if erro:
         return {"erro": erro}, 400
     try:
