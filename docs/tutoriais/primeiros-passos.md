@@ -5,7 +5,7 @@ Este tutorial guia você da configuração inicial até a primeira consulta e en
 ## Pré-requisitos
 
 - Docker em execução (com o **Docker Desktop** aberto e inicializado no Windows/macOS) e plugin `docker compose` ativo.
-- Shell POSIX (`sh`) para executar `./run.sh` (no Windows, use o Git Bash ou WSL).
+- Shell POSIX (`sh`) para executar `./run.sh` (no Windows, use o **Git Bash** ou **WSL** com uma distro Linux; no PowerShell, use `docker compose up --build -d` diretamente).
 - Cliente CLI `http` (HTTPie `3.2.4`) disponível no terminal para as consultas finais (`pip install httpie==3.2.4 setuptools==80.10.2` em um ambiente virtual Python, se ainda não tiver).
 - Em sistemas Linux, garanta permissão de leitura nos scripts SQL montados como `:ro` antes de subir os contêineres:
 
@@ -75,13 +75,17 @@ CONTROLADOR_SEED=
 
 ## 2. Construir e iniciar os serviços
 
-Execute o script de inicialização em modo destacado (Linux, macOS, Git Bash ou WSL):
+Execute o script de inicialização em modo destacado (Linux, macOS, Git Bash ou WSL com distro Linux):
 
 ```bash
 ./run.sh -d
 ```
 
-No **Windows PowerShell**, não execute `./run.sh` diretamente — rode `bash ./run.sh -d` (se `bash` do Git Bash ou WSL com integração Docker estiver no `PATH`) ou abra o **Git Bash** na raiz do projeto e execute `./run.sh -d`.
+No **Windows PowerShell**, não execute `./run.sh` nem `bash ./run.sh` (o PowerShell não interpreta `.sh` diretamente, e `bash` pode acionar a distro interna `docker-desktop` do WSL, que não possui `/bin/bash`). Com os três `.env.*` preenchidos, execute diretamente (definindo `$env:API_PORT = "<porta>"` antes, se usar porta diferente de `5000`):
+
+```powershell
+docker compose up --build -d
+```
 
 Verifique se os três contêineres subiram e ficaram saudáveis:
 
