@@ -144,7 +144,7 @@ class Cruzamento:
 
 
 class Sensor:
-    def __init__(self, id_sensor, tipo_sensor, estado_operacao="Ativo", cruzamento=None, operante=None):
+    def __init__(self, id_sensor, tipo_sensor, estado_operacao="Ativo", cruzamento=None, operante=None, limiar_alerta=None):
         if not eh_id_valido(id_sensor):
             raise ValueError("id_sensor deve ser inteiro positivo")
         if not isinstance(tipo_sensor, str) or tipo_sensor not in MAPA_SENSOR_MEDICAO:
@@ -152,6 +152,11 @@ class Sensor:
         self._id_sensor = id_sensor
         self._tipo_sensor = tipo_sensor
         self._operante = None
+        self._limiar_alerta = (
+            float(limiar_alerta)
+            if (type(limiar_alerta) in (int, float) and math.isfinite(limiar_alerta))
+            else None
+        )
         self.estado_operacao = estado_operacao
         if operante is not None:
             self._operante = bool(operante)
@@ -200,6 +205,10 @@ class Sensor:
         if self._operante is not None:
             return self._operante
         return self.estado_operacao == "Ativo"
+
+    @property
+    def limiar_alerta(self):
+        return self._limiar_alerta
 
     def to_dict(self):
         id_cruz = self.cruzamento.id_cruzamento if self.cruzamento else None

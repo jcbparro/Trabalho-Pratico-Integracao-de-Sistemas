@@ -155,13 +155,21 @@ BEGIN
                 USING ERRCODE = '23514';
         END IF;
     END IF;
+    IF NEW.id_cruzamento IS NOT NULL
+        AND NEW.id_cruzamento IS DISTINCT FROM OLD.id_cruzamento
+        AND EXISTS (SELECT 1 FROM cruzamentos WHERE id_cruzamento = NEW.id_cruzamento) THEN
+        IF EXISTS (SELECT 1 FROM leituras WHERE id_sensor = OLD.id_sensor) THEN
+            RAISE EXCEPTION 'Não é possível alterar o cruzamento de sensor com leituras vinculadas'
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
     RETURN NEW;
 END;
 $$;
 
 DROP TRIGGER IF EXISTS trg_bloquear_mudanca_tipo_sensor_com_leituras ON sensores;
 CREATE TRIGGER trg_bloquear_mudanca_tipo_sensor_com_leituras
-BEFORE UPDATE OF id_tipo_sensor ON sensores
+BEFORE UPDATE OF id_tipo_sensor, id_cruzamento ON sensores
 FOR EACH ROW
 EXECUTE FUNCTION bloquear_mudanca_tipo_sensor_com_leituras();
 

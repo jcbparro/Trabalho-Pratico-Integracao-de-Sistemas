@@ -86,7 +86,7 @@ Restrição de tabela: `CHECK (LOWER(TRIM(via_principal)) <> LOWER(TRIM(via_tran
 
 - Não possui coluna `tipo_medicao` nem `id_tipo_medicao`; o tipo de medição é derivado via `sensores -> tipos_sensores -> tipos_medicao`.
 - Todas as consultas da API serializam `timestamp` via `TO_CHAR(l.timestamp, 'YYYY-MM-DD HH24:MI:SS') AS timestamp`.
-- Quando inserida com `id_leitura` explícito via `LeituraDAO.inserir`, a transação adquire `pg_advisory_xact_lock(918273645)` e avança a sequência monotonicamente com `setval(..., GREATEST((SELECT last_value FROM leituras_id_leitura_seq), %s), true)`.
+- Quando inserida automaticamente (`id_leitura` omitido), `LeituraDAO.inserir` adquire `pg_advisory_xact_lock_shared(918273645)`; com `id_leitura` explícito, adquire `pg_advisory_xact_lock(918273645)` e avança a sequência monotonicamente com `setval(..., GREATEST((SELECT last_value FROM leituras_id_leitura_seq), %s), true)` somente quando `id_leitura < 2147483647`.
 
 #### `usuarios`
 
@@ -104,7 +104,7 @@ Restrição de tabela: `CHECK (LOWER(TRIM(via_principal)) <> LOWER(TRIM(via_tran
 | Trigger | Função | Tabela e Momento | Regra aplicada e proteção contra mascaramento |
 | :--- | :--- | :--- | :--- |
 | `trg_validar_valor_leitura` | `validar_valor_leitura()` | `BEFORE INSERT OR UPDATE ON leituras` | Se `FOUND` na junção `sensores -> tipos_sensores -> tipos_medicao`, `NOT v_permite_negativo` e `NEW.valor < 0`, lança `23514`; `IF FOUND` evita mascarar FK `23503` quando `NEW.id_sensor` não existe |
-| `trg_bloquear_mudanca_tipo_sensor_com_leituras` | `bloquear_mudanca_tipo_sensor_com_leituras()` | `BEFORE UPDATE OF id_tipo_sensor ON sensores` | Se `NEW.id_tipo_sensor` é válido (`IS NOT NULL`, distinto do antigo e existente em `tipos_sensores`) e há registro em `leituras` para `OLD.id_sensor`, lança `23514`; preserva `23502` e `23503` |
+| `trg_bloquear_mudanca_tipo_sensor_com_leituras` | `bloquear_mudanca_tipo_sensor_com_leituras()` | `BEFORE UPDATE OF id_tipo_sensor, id_cruzamento ON sensores` | Se `NEW.id_tipo_sensor` ou `NEW.id_cruzamento` é válido (`IS NOT NULL`, distinto do antigo e existente na tabela referenciada) e há registro em `leituras` para `OLD.id_sensor`, lança `23514`; preserva `23502` e `23503` |
 | `trg_validar_usuario_perfil_cruzamento` | `validar_usuario_perfil_cruzamento()` | `BEFORE INSERT OR UPDATE ON usuarios` | Se `FOUND` em `perfis_usuario`, lança `23514` quando `v_exige_cruzamento` exigir `id_cruzamento > 0` ou quando perfil global receber `id_cruzamento IS NOT NULL`; preserva `23503` |
 
 ### Índices do PostgreSQL (8)
@@ -143,7 +143,7 @@ Invariante de entrega em `leituras_locais`:
 - Enviada: `(enviado = 1 AND id_leitura_api IS NOT NULL AND enviado_em IS NOT NULL)`
 
 Política de fila em `BancoLocal.listar_leituras_pendentes`:
-- Seleciona apenas leituras com `enviado = 0`, sensor e cruzamento sincronizados, e `(ultimo_status_http IS NULL OR ultimo_status_http NOT IN (400, 404, 409) OR tentativas < 3)`.
+- Seleciona apenas leituras com `enviado = 0`, sensor e cruzamento sincronizados, e `(ultimo_status_http IS NULL OR NOT (ultimo_status_http BETWEEN 400 AND 499 AND ultimo_status_http NOT IN (401, 403, 408, 429)) OR tentativas < 3)` (quarentena geral para erros `4xx` permanentes após 3 tentativas, mantendo retentativa para `401`, `403`, `408` e `429`).
 
 ### Triggers e Índices do SQLite
 

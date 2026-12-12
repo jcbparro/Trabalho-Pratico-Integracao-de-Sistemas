@@ -129,6 +129,7 @@ def _validar_leitura(dados, id_url=None, sensor=_NAO_BUSCADO):
             dados["tipo_medicao"],
             dados["valor"],
             dados["timestamp"],
+            limiar_alerta=sensor.limiar_alerta,
         )
     except ValueError as erro:
         return None, str(erro)
@@ -341,9 +342,11 @@ def atualizar_sensor(id_sensor):
     sensor, erro = _validar_sensor(_ler_json(), id_url=id_sensor)
     if erro:
         return {"erro": erro}, 400
-    if atual.tipo_sensor != sensor.tipo_sensor and dao.possui_leituras(id_sensor):
+    id_cruz_atual = atual.cruzamento.id_cruzamento if atual.cruzamento else None
+    id_cruz_novo = sensor.cruzamento.id_cruzamento if sensor.cruzamento else None
+    if (atual.tipo_sensor != sensor.tipo_sensor or id_cruz_atual != id_cruz_novo) and dao.possui_leituras(id_sensor):
         return {
-            "erro": "Não é possível alterar tipo_sensor de sensor com leituras vinculadas"
+            "erro": "Não é possível alterar tipo_sensor ou id_cruzamento de sensor com leituras vinculadas"
         }, 409
     try:
         atualizados = dao.atualizar(sensor)
@@ -351,7 +354,7 @@ def atualizar_sensor(id_sensor):
         pgcode = getattr(erro, "pgcode", None)
         if pgcode == "23514":
             return {
-                "erro": "Não é possível alterar tipo_sensor de sensor com leituras vinculadas"
+                "erro": "Não é possível alterar tipo_sensor ou id_cruzamento de sensor com leituras vinculadas"
             }, 409
         if pgcode == "23503":
             return {"erro": "Cruzamento informado não encontrado"}, 400

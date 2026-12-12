@@ -98,7 +98,7 @@ cp .env.api-example .env.api
 cp .env.controlador-example .env.controlador
 ```
 
-O script `./run.sh` valida obrigatoriedade, regras de formato (bloqueando prefixo `pg_` em `POSTGRES_USER`, além de `:`, `/` e logins repetidos em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER`), exporta `API_PORT` se informada em `.env.api` e confere igualdade exata das 6 variáveis compartilhadas:
+O script `./run.sh` valida obrigatoriedade, regras de formato (bloqueando prefixo `pg_` em `POSTGRES_USER`, além de `:`, `/`, prefixo `controlador_` e logins repetidos em `ADMIN_USER`, `OPERADOR_USER` e `PROVISIONADOR_USER`), exporta `API_PORT` se informada em `.env.api` e confere igualdade exata das 6 variáveis compartilhadas:
 
 | Variável compartilhada | Arquivos que devem coincidir |
 | :--- | :--- |
@@ -127,7 +127,7 @@ docker compose down -v
 
 - **Banco central (PostgreSQL, 8 tabelas em 3NF):** `tipos_medicao`, `tipos_sensores`, `estados_operacao`, `perfis_usuario`, `cruzamentos`, `sensores`, `leituras` (sem coluna `tipo_medicao`/`id_tipo_medicao`, eliminando dependência transitiva) e `usuarios`. As sementes de domínio são idempotentes (`ON CONFLICT DO NOTHING`) e as FKs usam `ON DELETE RESTRICT` (exceto `usuarios.id_cruzamento`, com `ON DELETE CASCADE`).
 - **Banco local do controlador (SQLite, 6 tabelas em 3NF):** `tipos_medicao_locais`, `tipos_sensores_locais`, `estados_operacao_locais`, `cruzamentos_locais`, `sensores_locais` e `leituras_locais` (também sem `tipo_medicao`), com `CHECK`s contra `NaN`/`Infinity`, barras `/` em `login_controlador` e datas impossíveis (`datetime(...) = ...`).
-- **Timestamps e integridade no SGBD:** `leituras.timestamp` é `TIMESTAMP NOT NULL` restrito à granularidade de segundo (`AAAA-MM-DD HH:MM:SS`) e formatado nas leituras/relatórios via `TO_CHAR(l.timestamp, 'YYYY-MM-DD HH24:MI:SS')`. Três triggers PL/pgSQL bloqueiam com `ERRCODE = '23514'` fluxo negativo (`validar_valor_leitura`), alteração de tipo em sensor com leituras (`bloquear_mudanca_tipo_sensor_com_leituras`) e incoerência entre perfil e `id_cruzamento` (`validar_usuario_perfil_cruzamento`).
+- **Timestamps e integridade no SGBD:** `leituras.timestamp` é `TIMESTAMP NOT NULL` restrito à granularidade de segundo (`AAAA-MM-DD HH:MM:SS`) e formatado nas leituras/relatórios via `TO_CHAR(l.timestamp, 'YYYY-MM-DD HH24:MI:SS')`. Três triggers PL/pgSQL bloqueiam com `ERRCODE = '23514'` fluxo negativo (`validar_valor_leitura`), alteração de tipo ou cruzamento em sensor com leituras (`bloquear_mudanca_tipo_sensor_com_leituras`) e incoerência entre perfil e `id_cruzamento` (`validar_usuario_perfil_cruzamento`).
 - **Autenticação em duas camadas:** cabeçalho global `X-API-Key` validado com `secrets.compare_digest` (única exceção em `GET /health`) e HTTP Basic com hash `pbkdf2:sha256:260000` (usando `HASH_FICTICIO` contra *timing attack*).
 
 | Perfil | Escopo | Permissões |

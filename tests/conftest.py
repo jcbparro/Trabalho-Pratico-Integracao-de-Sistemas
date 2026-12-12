@@ -169,14 +169,23 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_bloquear_mudanca_tipo_sensor_com_leituras
-BEFORE UPDATE OF id_tipo_sensor ON sensores
+BEFORE UPDATE OF id_tipo_sensor, id_cruzamento ON sensores
 FOR EACH ROW
-WHEN NEW.id_tipo_sensor IS NOT NULL
-    AND NEW.id_tipo_sensor <> OLD.id_tipo_sensor
-    AND EXISTS (SELECT 1 FROM tipos_sensores WHERE id_tipo_sensor = NEW.id_tipo_sensor)
+WHEN (
+    (
+        NEW.id_tipo_sensor IS NOT NULL
+        AND NEW.id_tipo_sensor <> OLD.id_tipo_sensor
+        AND EXISTS (SELECT 1 FROM tipos_sensores WHERE id_tipo_sensor = NEW.id_tipo_sensor)
+    )
+    OR (
+        NEW.id_cruzamento IS NOT NULL
+        AND NEW.id_cruzamento <> OLD.id_cruzamento
+        AND EXISTS (SELECT 1 FROM cruzamentos WHERE id_cruzamento = NEW.id_cruzamento)
+    )
+)
     AND EXISTS (SELECT 1 FROM leituras WHERE id_sensor = OLD.id_sensor)
 BEGIN
-    SELECT RAISE(ABORT, 'Não é possível alterar o tipo de sensor com leituras vinculadas');
+    SELECT RAISE(ABORT, 'Não é possível alterar tipo_sensor ou id_cruzamento de sensor com leituras vinculadas');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_validar_usuario_perfil_cruzamento_insert
@@ -246,11 +255,13 @@ def _mapear_pgcode_sqlite(erro):
 def _traduzir_sql_postgres_para_sqlite(sql):
     texto = sql.strip()
     upper = texto.upper()
-    if upper.startswith("SELECT SETVAL(") or upper.startswith("SELECT PG_ADVISORY_XACT_LOCK("):
+    if upper.startswith(("SELECT SETVAL(", "SELECT PG_ADVISORY_XACT_LOCK(", "SELECT PG_ADVISORY_XACT_LOCK_SHARED(")):
         return "SELECT 1"
     texto = texto.replace("%s", "?")
     texto = re.sub(r"\bILIKE\b", "LIKE", texto, flags=re.IGNORECASE)
     texto = re.sub(r"\bFOR\s+SHARE(?:\s+OF\s+\w+)?\b", "", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\bLEAST\(", "MIN(", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\bGREATEST\(", "MAX(", texto, flags=re.IGNORECASE)
     texto = texto.replace("::numeric", "").replace("::double precision", "")
     texto = re.sub(
         r"TO_CHAR\(\s*([^,]+?)\s*,\s*'YYYY-MM-DD HH24:MI:SS'\s*\)",

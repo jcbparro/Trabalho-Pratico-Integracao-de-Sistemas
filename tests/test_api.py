@@ -952,3 +952,105 @@ def test_atualizar_leitura_trava_sensor_e_rotas_validacao(client, cenario_popula
     assert client.post("/sensores", json={"id_sensor": 80, "id_cruzamento": 9999, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"}, headers=adm).status_code == 400
     assert client.post("/usuarios", json={"login": "u_longo", "senha": "x" * (TAMANHO_MAX_SENHA + 1), "perfil": "operador"}, headers=adm).status_code == 400
     assert client.post("/usuarios", json={"login": "ctrl_sem_cruz", "senha": "segredo_ok", "perfil": "controlador", "id_cruzamento": 9999}, headers=adm).status_code == 400
+
+
+def test_dbl_max_sequencia_int_max_limiar_dinamico_e_cruzamento_sensor(client, cenario_populado, db_memoria, monkeypatch):
+    adm = auth_headers(*cenario_populado["admin"])
+    opr = auth_headers(*cenario_populado["operador"])
+
+    # 1. DBL_MAX em relatorios agregados sem 500
+    resp_dbl_v = client.post(
+        "/leituras",
+        json={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 1.7976931348623157e+308, "timestamp": "2026-12-01 15:00:00"},
+        headers=adm,
+    )
+    assert resp_dbl_v.status_code == 201
+    resp_dbl_p = client.post(
+        "/leituras",
+        json={"id_sensor": 2, "tipo_medicao": "Fluxo_Pedestres", "valor": 1.7976931348623157e+308, "timestamp": "2026-12-01 15:01:00"},
+        headers=adm,
+    )
+    assert resp_dbl_p.status_code == 201
+    assert client.get("/relatorios/media-veiculos", headers=opr).status_code == 200
+    assert client.get("/relatorios/pedestres-ciclo-longo?tempo_ciclo=90", headers=opr).status_code == 200
+    assert client.get("/relatorios/resumo-medicoes", headers=opr).status_code == 200
+
+    # 2. limiar_alerta dinamico refletido ja na resposta de POST e PUT /leituras
+    db_memoria.cursor().execute("UPDATE tipos_medicao SET limiar_alerta = 10.0 WHERE nome = 'Temperatura'")
+    db_memoria.commit()
+    resp_post_lim = client.post(
+        "/leituras",
+        json={"id_sensor": 3, "tipo_medicao": "Temperatura", "valor": 25.0, "timestamp": "2026-12-01 15:02:00"},
+        headers=adm,
+    )
+    assert resp_post_lim.status_code == 201
+    assert resp_post_lim.get_json()["alerta_critico"] is True
+    id_temp = resp_post_lim.get_json()["id_leitura"]
+    resp_put_lim = client.put(
+        f"/leituras/{id_temp}",
+        json={"id_sensor": 3, "tipo_medicao": "Temperatura", "valor": 12.0, "timestamp": "2026-12-01 15:03:00"},
+        headers=adm,
+    )
+    assert resp_put_lim.status_code == 200
+    assert resp_put_lim.get_json()["alerta_critico"] is True
+
+    # 3. PUT /sensores/<id> alterando id_cruzamento de sensor com leituras retorna 409 (pre-check e trigger)
+    assert client.put(
+        "/sensores/1",
+        json={"id_cruzamento": 2, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"},
+        headers=adm,
+    ).status_code == 409
+    monkeypatch.setattr(SensorDAO, "possui_leituras", lambda _self, _id: False)
+    assert client.put(
+        "/sensores/1",
+        json={"id_cruzamento": 2, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"},
+        headers=adm,
+    ).status_code == 409
+    cur = db_memoria.cursor()
+    with pytest.raises(psycopg2.IntegrityError) as exc_fk_cruz:
+        cur.execute("UPDATE sensores SET id_cruzamento = 999 WHERE id_sensor = 1")
+    assert exc_fk_cruz.value.pgcode == "23503"
+    with pytest.raises(psycopg2.IntegrityError) as exc_nn_cruz:
+        cur.execute("UPDATE sensores SET id_cruzamento = NULL WHERE id_sensor = 1")
+    assert exc_nn_cruz.value.pgcode == "23502"
+
+    # 4. LeituraDAO.inserir: lock compartilhado no auto-insert e sem setval ao inserir ID_INT_MAX
+    sqls = []
+
+    class _CurEspiao:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _et, _e, _tb):
+            return False
+
+        def execute(self, sql, params=None):
+            sqls.append(sql.strip())
+
+        def fetchone(self):
+            return {"id_leitura": 777}
+
+    class _ConnEspiao:
+        def cursor(self, cursor_factory=None):
+            return _CurEspiao()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+    dao_esp = LeituraDAO()
+    monkeypatch.setattr(LeituraDAO, "conexao", property(lambda _self: _ConnEspiao()))
+    c_obj = Cruzamento(1, "Av. A", "Rua B", 60)
+    s_obj = Sensor(1, "Camera_Veiculos", "Ativo", c_obj)
+
+    dao_esp.inserir(Leitura(ID_INT_MAX, s_obj, "Fluxo_Veiculos", 5.0, "2026-12-01 15:04:00"))
+    assert any("pg_advisory_xact_lock(918273645)" in q for q in sqls)
+    assert not any("setval(" in q for q in sqls)
+
+    sqls.clear()
+    auto_leit = Leitura(None, s_obj, "Fluxo_Veiculos", 6.0, "2026-12-01 15:05:00")
+    dao_esp.inserir(auto_leit)
+    assert auto_leit.id_leitura == 777
+    assert any("pg_advisory_xact_lock_shared(918273645)" in q for q in sqls)

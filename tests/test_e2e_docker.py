@@ -271,6 +271,16 @@ def test_e2e_integridade_3nf_e_timestamp(e2e_env):
     )
     assert st_put == 409
 
+    st_put_cruz, _ = _requisitar_json(
+        base_url,
+        "PUT",
+        "/sensores/1",
+        api_key=key,
+        auth=adm,
+        payload={"id_cruzamento": 2, "tipo_sensor": "Camera_Veiculos", "estado_operacao": "Ativo"},
+    )
+    assert st_put_cruz == 409
+
     st_ts_bad, _ = _requisitar_json(
         base_url,
         "POST",
@@ -311,20 +321,59 @@ def test_e2e_integridade_3nf_e_timestamp(e2e_env):
         assert dados_get["timestamp"] == "2026-12-01 15:30:00"
         assert PADRAO_TIMESTAMP_STR.fullmatch(dados_get["timestamp"])
 
-        # Verifica resistencia a overflow 22003 no AVG(l.valor::numeric) no Postgres real
-        for ts_ext in ("2026-12-01 15:31:00", "2026-12-01 15:32:00"):
+        # Verifica resistencia a overflow 22003 no AVG(l.valor::numeric) com 1e308 e DBL_MAX no Postgres real
+        for val_ext, ts_ext in ((1e308, "2026-12-01 15:31:00"), (1.7976931348623157e+308, "2026-12-01 15:32:00")):
             st_e, dados_e = _requisitar_json(
                 base_url,
                 "POST",
                 "/leituras",
                 api_key=key,
                 auth=adm,
-                payload={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 1e308, "timestamp": ts_ext},
+                payload={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": val_ext, "timestamp": ts_ext},
             )
             assert st_e == 201
             ids_extremos.append(dados_e["id_leitura"])
-        st_res_ext, _ = _requisitar_json(base_url, "GET", "/relatorios/resumo-medicoes", api_key=key, auth=adm)
-        assert st_res_ext == 200
+        st_e_ped, dados_e_ped = _requisitar_json(
+            base_url,
+            "POST",
+            "/leituras",
+            api_key=key,
+            auth=adm,
+            payload={"id_sensor": 2, "tipo_medicao": "Fluxo_Pedestres", "valor": 1.7976931348623157e+308, "timestamp": "2026-12-01 15:32:30"},
+        )
+        assert st_e_ped == 201
+        ids_extremos.append(dados_e_ped["id_leitura"])
+        assert _requisitar_json(base_url, "GET", "/relatorios/resumo-medicoes", api_key=key, auth=adm)[0] == 200
+        assert _requisitar_json(base_url, "GET", "/relatorios/media-veiculos", api_key=key, auth=adm)[0] == 200
+        assert _requisitar_json(base_url, "GET", "/relatorios/pedestres-ciclo-longo?tempo_ciclo=90", api_key=key, auth=adm)[0] == 200
+
+        # Insercao explicita de ID_INT_MAX nao esgota a sequencia para insercoes automaticas seguintes
+        st_max, dados_max = _requisitar_json(
+            base_url,
+            "POST",
+            "/leituras",
+            api_key=key,
+            auth=adm,
+            payload={
+                "id_leitura": 2147483647,
+                "id_sensor": 1,
+                "tipo_medicao": "Fluxo_Veiculos",
+                "valor": 5.0,
+                "timestamp": "2026-12-01 15:33:00",
+            },
+        )
+        assert st_max == 201
+        ids_extremos.append(dados_max["id_leitura"])
+        st_auto, dados_auto = _requisitar_json(
+            base_url,
+            "POST",
+            "/leituras",
+            api_key=key,
+            auth=adm,
+            payload={"id_sensor": 1, "tipo_medicao": "Fluxo_Veiculos", "valor": 6.0, "timestamp": "2026-12-01 15:33:01"},
+        )
+        assert st_auto == 201 and dados_auto["id_leitura"] < 2147483647
+        ids_extremos.append(dados_auto["id_leitura"])
 
         # Escape de curinga ILIKE no Postgres real
         st_pct, dados_pct = _requisitar_json(base_url, "GET", "/cruzamentos?localizacao=%25", api_key=key, auth=adm)

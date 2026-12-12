@@ -3,6 +3,7 @@ import logging
 from psycopg2.extras import RealDictCursor
 
 from core.banco import obter_conexao
+from core.definitions import ID_INT_MAX
 from model.modelos import Cruzamento, Leitura, Sensor, Usuario
 
 logger = logging.getLogger("api.dao")
@@ -128,7 +129,8 @@ class SensorDAO(_BaseDAO):
            c.tempo_ciclo,
            ts.nome AS tipo_sensor,
            eo.nome AS estado_operacao,
-           eo.operante AS operante
+           eo.operante AS operante,
+           tm.limiar_alerta AS limiar_alerta
     FROM sensores AS s
     JOIN cruzamentos AS c
         ON s.id_cruzamento = c.id_cruzamento
@@ -136,6 +138,8 @@ class SensorDAO(_BaseDAO):
         ON s.id_tipo_sensor = ts.id_tipo_sensor
     JOIN estados_operacao AS eo
         ON s.id_estado_operacao = eo.id_estado_operacao
+    JOIN tipos_medicao AS tm
+        ON ts.id_tipo_medicao = tm.id_tipo_medicao
     """
 
     @staticmethod
@@ -164,6 +168,7 @@ class SensorDAO(_BaseDAO):
             linha["estado_operacao"],
             cruzamento,
             operante=bool(linha["operante"]),
+            limiar_alerta=linha.get("limiar_alerta"),
         )
 
     def inserir(self, sensor):
@@ -344,6 +349,7 @@ class LeituraDAO(_BaseDAO):
 
     def inserir(self, leitura):
         if leitura.id_leitura is None:
+            sql_lock = "SELECT pg_advisory_xact_lock_shared(918273645)"
             sql = """
             INSERT INTO leituras
                 (id_sensor, valor, timestamp)
@@ -353,6 +359,7 @@ class LeituraDAO(_BaseDAO):
             valores = (leitura.sensor.id_sensor, leitura.valor, leitura.timestamp)
             try:
                 with self._cursor() as cursor:
+                    cursor.execute(sql_lock)
                     cursor.execute(sql, valores)
                     leitura.definir_id(cursor.fetchone()["id_leitura"])
                 self.conexao.commit()
@@ -379,7 +386,8 @@ class LeituraDAO(_BaseDAO):
             with self._cursor() as cursor:
                 cursor.execute(sql_lock)
                 cursor.execute(sql, valores)
-                cursor.execute(sql_seq, (leitura.id_leitura,))
+                if leitura.id_leitura < ID_INT_MAX:
+                    cursor.execute(sql_seq, (leitura.id_leitura,))
             self.conexao.commit()
         except Exception:
             self._rollback_seguro()
@@ -424,7 +432,7 @@ class LeituraDAO(_BaseDAO):
                (c.via_principal || ' x ' || c.via_transversal) AS localizacao,
                c.tempo_ciclo,
                COUNT(*) AS qtd_leituras,
-               ROUND(AVG(l.valor::numeric), 2)::double precision AS media_veiculos
+               LEAST(GREATEST(ROUND(AVG(l.valor::numeric), 2), -1.797693134862315e+308), 1.797693134862315e+308)::double precision AS media_veiculos
         FROM cruzamentos AS c
         JOIN sensores AS s
             ON s.id_cruzamento = c.id_cruzamento
@@ -487,7 +495,7 @@ class LeituraDAO(_BaseDAO):
         sql = """
         SELECT tm.nome AS tipo_medicao,
                COUNT(*) AS quantidade_leituras,
-               ROUND(AVG(l.valor::numeric), 2)::double precision AS media_valor
+               LEAST(GREATEST(ROUND(AVG(l.valor::numeric), 2), -1.797693134862315e+308), 1.797693134862315e+308)::double precision AS media_valor
         FROM sensores AS s
         JOIN tipos_sensores AS ts
             ON s.id_tipo_sensor = ts.id_tipo_sensor
@@ -505,7 +513,7 @@ class LeituraDAO(_BaseDAO):
         SELECT c.id_cruzamento,
                (c.via_principal || ' x ' || c.via_transversal) AS localizacao,
                c.tempo_ciclo,
-               ROUND(AVG(l.valor::numeric), 2)::double precision AS media_pedestres
+               LEAST(GREATEST(ROUND(AVG(l.valor::numeric), 2), -1.797693134862315e+308), 1.797693134862315e+308)::double precision AS media_pedestres
         FROM cruzamentos AS c
         JOIN sensores AS s
             ON c.id_cruzamento = s.id_cruzamento

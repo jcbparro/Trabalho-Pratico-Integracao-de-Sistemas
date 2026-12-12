@@ -46,7 +46,7 @@ Especificação completa dos endpoints, cabeçalhos de autenticação, contratos
 | `GET` | `/sensores` | `admin`, `operador`, `controlador` | Query `?id_cruzamento=` e `?estado_operacao=` são mutuamente exclusivas (`400` se ambas); `controlador` sem filtros lista apenas os do próprio cruzamento e recebe `403` em `?estado_operacao=` | `200`, `400`, `401`, `403`, `404` |
 | `GET` | `/sensores/<int:id_sensor>` | `admin`, `operador`, `controlador` (próprio) | `controlador` recebe `403` uniforme para ID inválido, inexistente ou de outro cruzamento | `200`, `401`, `403`, `404` |
 | `POST` | `/sensores` | `admin`, `provisionador` | Requer `id_sensor`, `id_cruzamento`, `tipo_sensor`, `estado_operacao`; retorna `Location` | `201`, `400`, `401`, `403`, `409`, `413` |
-| `PUT` | `/sensores/<int:id_sensor>` | `admin` | Se `id_sensor` constar no JSON, deve coincidir com a URL; retorna `409` ao alterar `tipo_sensor` de sensor com leituras | `200`, `400`, `401`, `403`, `404`, `409`, `413` |
+| `PUT` | `/sensores/<int:id_sensor>` | `admin` | Se `id_sensor` constar no JSON, deve coincidir com a URL; retorna `409` ao alterar `tipo_sensor` ou `id_cruzamento` de sensor com leituras | `200`, `400`, `401`, `403`, `404`, `409`, `413` |
 | `DELETE` | `/sensores/<int:id_sensor>` | `admin` | Bloqueado (`409`) por FK `RESTRICT` se houver leituras vinculadas | `204`, `401`, `403`, `404`, `409` |
 
 ### Leituras CRUD (5)
@@ -143,7 +143,7 @@ Especificação completa dos endpoints, cabeçalhos de autenticação, contratos
 | `403` | Perfil sem permissão na rota, acesso fora do próprio cruzamento (`controlador`) ou `id_leitura` enviado por `controlador` |
 | `404` | Recurso não encontrado, ID inválido em `GET`/`PUT`/`DELETE` (exceto `controlador`) ou consulta `JOIN`/relatório sem resultados |
 | `405` | Método HTTP não suportado na rota |
-| `409` | Chave duplicada (`23505`), FK `RESTRICT` (`23503`) em `DELETE`, troca de `tipo_sensor` com leituras (`23514`) ou autoexclusão de `admin` |
+| `409` | Chave duplicada (`23505`), FK `RESTRICT` (`23503`) em `DELETE`, troca de `tipo_sensor` ou `id_cruzamento` com leituras (`23514`) ou autoexclusão de `admin` |
 | `413` | Payload superior a `64 KiB` (`65536` bytes) |
 | `500` | Erro interno não tratado (mensagem genérica sem *stack trace*) |
 | `503` | Banco PostgreSQL indisponível em `GET /health` |
